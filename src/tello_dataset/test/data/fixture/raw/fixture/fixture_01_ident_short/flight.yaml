@@ -1,0 +1,61 @@
+flight_id: fixture_01_ident_short
+session: fixture
+started: '2026-11-22T17:19:05+01:00'
+ended: '2026-11-22T17:19:33+01:00'
+start_stamp: 1795364345.3199525
+result: completed
+plan:
+  path: src/tello_flight/plans/ident_short.yaml
+  name: ident_short
+  sha256: 7cbeadb663d273d9e1e019293d2d8f5c676b97f176cbd94d984494e17b3d552a
+  seed: null
+  volume_shrink: 0.0
+  stick_max:
+  - 0.3
+  - 0.3
+  - 0.3
+  - 0.4
+backend: fake
+drone:
+  serial: FAKE0001
+  sdk: fake
+battery:
+  start: 100.0
+  end: 95.0
+vicon:
+  source: lab_node
+  topic: /vicon/tello/pose
+  type: PoseStamped
+  rigid_body: tello
+  marker_layout: describe the marker layout
+volume:
+  soft_box:
+  - -2.0
+  - 2.0
+  - -2.0
+  - 2.0
+  - 0.5
+  - 2.0
+  hard_box:
+  - -2.5
+  - 2.5
+  - -2.5
+  - 2.5
+  - 0.2
+  - 2.5
+limits:
+  stick_max:
+  - 0.4
+  - 0.4
+  - 0.4
+  - 0.4
+  cmd_delay: 0.7
+setup:
+  prop_guards: true
+  payload: none
+  floor: describe the floor texture (the Tello's downward camera depends on it)
+software: 47a3a11-dirty
+notes: ''
+segments: 12
+events: {}
+safety_event_count: 0

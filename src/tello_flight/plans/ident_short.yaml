@@ -1,0 +1,17 @@
+# Short identification flight (about 35 s): sync, then one doublet per axis with hovers between them.
+# Used by the dataset integration test; also a quick check of every axis on a new setup.
+name: ident_short
+limits: {stick_max: [0.3, 0.3, 0.3, 0.4]}
+segments:
+  - {type: takeoff}
+  - {type: goto, target: [0.0, 0.0, 1.0], yaw: 0.0}
+  - {type: sync}
+  - {type: excite, axes: [x], signal: doublet, amplitude: 0.3, half_period: 1.0}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [y], signal: doublet, amplitude: 0.3, half_period: 1.0}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [z], signal: doublet, amplitude: 0.3, half_period: 1.0}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [yaw], signal: doublet, amplitude: 0.4, half_period: 1.0}
+  - {type: hover, duration: 1.5}
+  - {type: land}

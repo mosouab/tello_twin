@@ -20,4 +20,6 @@ $APT install -y ros-jazzy-vrpn-mocap \
 if [ ! -d "$HOME/venvs/tello" ]; then
   python3 -m venv --system-site-packages "$HOME/venvs/tello"
 fi
+# dataset builder (spec 2.1, 9.1): MCAP reading without ROS, and Parquet output
+"$HOME/venvs/tello/bin/pip" install --quiet mcap==1.2.2 mcap-ros2-support==0.5.5 pyarrow==18.1.0
 echo "container ready"
