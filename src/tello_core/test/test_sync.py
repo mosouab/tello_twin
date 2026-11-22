@@ -221,3 +221,27 @@ def test_xcorr_slow_signal_with_offset_is_not_biased():
     h = np.round((np.clip(t_tel * 0.4, 0.0, 1.0) - np.clip((t_tel - 16.0) * 0.3, 0.0, 1.0)) * 100) / 100
     est = xcorr_delay(t_v, z, t_tel + 0.04, h)
     assert est.lag == pytest.approx(0.04, abs=0.010)
+
+
+def test_xcorr_ignores_lags_where_one_signal_is_constant():
+    rng = np.random.default_rng(0)
+    t_v = np.arange(0.0, 60.0, 0.01)
+    t_tel = np.arange(0.0, 60.0, 0.1)
+    b = np.zeros(t_tel.size)
+    b[3] = 1.0                                   # telemetry yaw rate flat but for one blip at 0.3 s
+    est = xcorr_delay(t_v, rng.normal(0, 0.05, t_v.size), t_tel, b)
+    assert math.isnan(est.lag) or (abs(est.peak) <= 1.0 and est.sharpness < 0.1)
+    assert math.isnan(combine_delays([est]).lag)
+
+
+def test_clock_check_flags_a_stopped_stream():
+    t, stamps, arrivals, _ = vicon_stream(seconds=20.0, drop_prob=0.0, spikes=False)
+    cc = ClockCheck(expected_rate=100.0)
+    for a, s in zip(arrivals, stamps):
+        cc.add(a, s)
+    live = cc.report(now=arrivals[-1] + 0.01)
+    assert live.ok and live.fresh_ok and live.age == pytest.approx(0.01)
+    dead = cc.report(now=arrivals[-1] + 5.0)
+    assert not dead.fresh_ok and not dead.ok and "STALE" in dead.line()
+    assert dead.as_dict()["checks"]["fresh"] is False and dead.as_dict()["age_s"] == pytest.approx(5.0, abs=0.01)
+    assert cc.report(now=arrivals[-1] + 70.0) is None             # everything left the 60 s window

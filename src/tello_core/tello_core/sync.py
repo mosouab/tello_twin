@@ -234,8 +234,11 @@ def xcorr_delay(t_a, a, t_b, b, lag_min: float = -0.5, lag_max: float = 1.0, ste
     sxs, sys_ = px[i1] - px[i0], py[i1 + lags] - py[i0 + lags]
     sxx, syy = pxx[i1] - pxx[i0], pyy[i1 + lags] - pyy[i0 + lags]
     cov = c[lags % nfft] - sxs * sys_ / m
-    var = np.maximum((sxx - sxs * sxs / m) * (syy - sys_ * sys_ / m), 1e-300)
-    vals = cov / np.sqrt(var)
+    vx, vy = sxx - sxs * sxs / m, syy - sys_ * sys_ / m
+    ok = (vx > 1e-6 * m) & (vy > 1e-6 * m)        # an overlap where a signal is constant has no correlation
+    if not np.any(ok):
+        return nan
+    vals = np.where(ok, np.clip(cov / np.sqrt(np.where(ok, vx * vy, 1.0)), -1.0, 1.0), 0.0)
     mag = np.abs(vals)
     i = int(np.argmax(mag))
     peak, med = float(vals[i]), float(np.median(mag))
@@ -322,11 +325,14 @@ class ClockReport:
     rate_ok: bool
     drops_ok: bool
     jitter_ok: bool
+    age: float             # s since the last sample, at the time of the report
+    fresh_ok: bool         # a sample arrived within ClockCheck.STALE_AFTER
 
     @property
     def ok(self) -> bool:
-        """Pass/fail (spec 6.3). Unusable stamps are a warning, not a failure: the builder uses the fallback."""
-        return self.rate_ok and self.drops_ok and self.jitter_ok
+        """Pass/fail (spec 6.3), and the stream must still be alive. Unusable stamps are a warning, not a
+        failure: the builder uses the fallback."""
+        return self.rate_ok and self.drops_ok and self.jitter_ok and self.fresh_ok
 
     def as_dict(self) -> dict:
         return {"frames": self.frames, "span_s": round(self.span, 3), "rate_hz": round(self.rate, 3),
@@ -334,17 +340,19 @@ class ClockReport:
                 "offset_ms": None if math.isnan(self.offset) else round(self.offset * 1e3, 3),
                 "jitter_ms": round(self.jitter * 1e3, 3),
                 "drift_ppm": None if math.isnan(self.drift_ppm) else round(self.drift_ppm, 2),
-                "stamps_usable": self.stamps_usable,
-                "checks": {"rate": self.rate_ok, "drops": self.drops_ok, "jitter": self.jitter_ok}, "ok": self.ok}
+                "stamps_usable": self.stamps_usable, "age_s": round(self.age, 3),
+                "checks": {"rate": self.rate_ok, "drops": self.drops_ok, "jitter": self.jitter_ok,
+                           "fresh": self.fresh_ok}, "ok": self.ok}
 
     def line(self) -> str:
         mark = lambda ok: "ok" if ok else "FAIL"   # noqa: E731
         offset = "n/a" if math.isnan(self.offset) else f"{self.offset * 1e3:.1f} ms"
         drift = "n/a" if math.isnan(self.drift_ppm) else f"{self.drift_ppm:+.1f} ppm"
         stamps = "stamps usable" if self.stamps_usable else "STAMPS UNUSABLE (builder will use the fallback)"
+        stale = "" if self.fresh_ok else f" | STALE: no sample for {self.age:.1f} s"
         return (f"rate {self.rate:.1f} Hz ({mark(self.rate_ok)}) | drops {self.dropped_pct:.2f} % "
                 f"({mark(self.drops_ok)}) | offset {offset} | jitter {self.jitter * 1e3:.2f} ms "
-                f"({mark(self.jitter_ok)}) | drift {drift} | {stamps}")
+                f"({mark(self.jitter_ok)}) | drift {drift} | {stamps}{stale}")
 
 
 class ClockCheck:
@@ -353,6 +361,7 @@ class ClockCheck:
     RATE_TOLERANCE = 0.05          # rate within 5 % of expected
     MAX_DROPPED_PCT = 1.0          # drops < 1 %
     MAX_JITTER = 0.005             # jitter < 5 ms
+    STALE_AFTER = 1.0              # s without a sample: the stream counts as stopped
 
     def __init__(self, expected_rate: float, window: float = 60.0):
         if not (expected_rate > 0 and window > 0):
@@ -361,10 +370,8 @@ class ClockCheck:
         self._arrival: list[float] = []
         self._stamp: list[float] = []
 
-    def add(self, arrival: float, stamp: float) -> None:
-        self._arrival.append(float(arrival))
-        self._stamp.append(float(stamp))
-        cut = arrival - self.window
+    def _trim(self, now: float) -> None:
+        cut = now - self.window
         i = 0
         while i < len(self._arrival) and self._arrival[i] < cut:
             i += 1
@@ -372,11 +379,21 @@ class ClockCheck:
             del self._arrival[:i]
             del self._stamp[:i]
 
-    def report(self) -> ClockReport | None:
-        """Statistics over the current window, or None with fewer than 2 samples."""
+    def add(self, arrival: float, stamp: float) -> None:
+        self._arrival.append(float(arrival))
+        self._stamp.append(float(stamp))
+        self._trim(float(arrival))
+
+    def report(self, now: float | None = None) -> ClockReport | None:
+        """Statistics over the window ending at `now` (default: the last arrival), or None with fewer than 2
+        samples in it. Pass the current time: a stream that stopped then fails `fresh_ok` after STALE_AFTER,
+        and its samples leave the window instead of being reported forever."""
+        if now is not None:
+            self._trim(float(now))
         if len(self._arrival) < 2:
             return None
         arrival, stamp = np.asarray(self._arrival), np.asarray(self._stamp)
+        age = 0.0 if now is None else max(0.0, float(now) - float(arrival[-1]))
         span = float(arrival[-1] - arrival[0])
         rate = (arrival.size - 1) / span if span > 0 else math.nan
         fit = align_vicon(stamp, arrival, self.expected_rate)
@@ -387,4 +404,5 @@ class ClockCheck:
         return ClockReport(int(arrival.size), span, rate, self.expected_rate, fit.dropped_pct, offset, jitter,
                            fit.drift_ppm if usable else math.nan, usable,
                            bool(abs(rate - self.expected_rate) <= self.RATE_TOLERANCE * self.expected_rate),
-                           bool(fit.dropped_pct < self.MAX_DROPPED_PCT), bool(jitter < self.MAX_JITTER))
+                           bool(fit.dropped_pct < self.MAX_DROPPED_PCT), bool(jitter < self.MAX_JITTER),
+                           age, bool(age <= self.STALE_AFTER))
