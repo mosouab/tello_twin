@@ -41,7 +41,8 @@ def generate_test_description():
                 dataset_root=ROOT),
         launch.actions.TimerAction(period=2.0, actions=[
             include("flight.launch.py", plan=PLAN, backend="fake", session=SESSION, lab_file=LAB,
-                    dataset_root=ROOT, shutdown_on_exit="false", notes="launch test")]),
+                    dataset_root=ROOT, shutdown_on_exit="false", notes="launch test", seed=7,
+                    operator="tester")]),
         launch_testing.actions.ReadyToTest()])
 
 
@@ -74,4 +75,6 @@ class TestBag(unittest.TestCase):
         assert counts["/sim/truth/odom"] > 1000 and counts["/tello/telemetry"] > 100
         rec = yaml.safe_load((FLIGHT / "flight.yaml").read_text())
         assert rec["events"].get("takeoff_refused", 0) == 0 and rec["plan"]["sha256"]
-        assert (FLIGHT.parent / "session.yaml").exists()
+        assert rec["plan"]["seed"] == 7
+        session = yaml.safe_load((FLIGHT.parent / "session.yaml").read_text())
+        assert session["operator"] == "tester" and session["drone"]["serial"] == "FAKE0001"

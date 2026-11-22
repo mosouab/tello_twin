@@ -14,7 +14,7 @@ from .control import ControlConfig
 from .executor import ExecutorConfig, Observation, PlanExecutor, nominal_duration
 from .fake import FakeDynamics, FakeParams
 from .flight_state import FlightState as FS
-from .plan import Plan, PlanError, load_plan
+from .plan import Plan, PlanError, load_plan, with_seed
 from .safety import Box
 from .sticks import AXES, to_rc
 
@@ -103,9 +103,12 @@ def main(argv=None) -> int:
     ap.add_argument("--stick-max", nargs=4, type=float, default=[0.4, 0.4, 0.4, 0.4],
                     metavar=("X", "Y", "Z", "YAW"), help="bring-up stick limits (lab values)")
     ap.add_argument("--cmd-delay", type=float, default=0.7, help="bring-up command delay in s (lab value)")
+    ap.add_argument("--seed", type=int, default=None, help="flight-level seed, as flight.launch.py seed:=")
     a = ap.parse_args(argv)
     try:
         plan = load_plan(a.plan)
+        if a.seed is not None:
+            plan = with_seed(plan, a.seed)
     except PlanError as e:
         print(e)
         return 2

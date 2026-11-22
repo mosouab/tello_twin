@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tello_core.plan import PlanError, load_plan, parse_plan
+from tello_core.plan import PlanError, load_plan, parse_plan, with_seed
 
 DATA = Path(__file__).parent / "data"
 
@@ -131,3 +131,20 @@ def test_unknown_limits_key_rejected():
     data = minimal()
     data["limits"]["speed"] = 1
     assert "limits: unknown key 'speed'" in problems_of(data)
+
+
+def test_with_seed_shifts_only_random_segments():
+    plan = parse_plan(minimal(
+        {"type": "excite", "axes": ["x"], "signal": "multisine", "amplitude": [0.2], "f_min": 0.1, "f_max": 1.0,
+         "duration": 5.0, "seed": 3},
+        {"type": "excite", "axes": ["y"], "signal": "multisine", "amplitude": [0.2], "f_min": 0.1, "f_max": 1.0,
+         "duration": 5.0},
+        {"type": "arena", "duration": 10.0, "seed": 1},
+        {"type": "excite", "axes": ["x"], "signal": "doublet", "amplitude": 0.2, "half_period": 1.0}))
+    seeded = with_seed(plan, 100)
+    seeds = [sg.params.get("seed") for sg in seeded.segments]
+    assert seeds[1:4] == [103, 100, 101] and "seed" not in seeded.segments[4].params
+    assert plan.segments[1].params["seed"] == 3                  # the original plan is unchanged
+    assert seeded.source_sha256 == plan.source_sha256 and seeded.name == plan.name
+    with pytest.raises(PlanError):
+        with_seed(plan, 1.5)

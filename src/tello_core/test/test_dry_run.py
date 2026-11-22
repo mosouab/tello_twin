@@ -80,3 +80,8 @@ def test_goto_outside_hard_box_but_inside_wide_soft_box_fails():
     r = dry_run(goto_plan(3.3), wide, HARD)
     assert r.ok is False
     assert any("left the hard box" in p for p in r.problems), r.problems
+
+
+def test_cli_accepts_a_flight_seed(capsys):
+    assert main([str(DATA / "sysid_basic.yaml"), *BOX_ARGS, "--seed", "7"]) == 0
+    assert "OK" in capsys.readouterr().out

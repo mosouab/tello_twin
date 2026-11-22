@@ -30,8 +30,9 @@ def write_yaml(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def session_record(*, session: str, backend: str, drone_info: dict, lab_file: str, lab_name: str) -> dict:
-    return {"session": session, "created": now_iso(), "backend": backend,
+def session_record(*, session: str, backend: str, drone_info: dict, lab_file: str, lab_name: str,
+                   operator: str = "") -> dict:
+    return {"session": session, "created": now_iso(), "backend": backend, "operator": operator,
             "drone": {"serial": drone_info.get("serial", "unknown"), "sdk": drone_info.get("sdk", "unknown")},
             "lab_file": lab_file, "lab_name": lab_name,
             "ros_domain_id": os.environ.get("ROS_DOMAIN_ID", "0"),

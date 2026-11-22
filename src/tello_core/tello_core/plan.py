@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -267,6 +267,20 @@ def parse_plan(data, sha256: str = "") -> Plan:
     if problems:
         raise PlanError(problems)
     return Plan(name, tuple(lim), float(shrink), tuple(segments), sha256)
+
+
+def with_seed(plan: Plan, seed: int) -> Plan:
+    """The plan with a flight-level seed (flight.launch.py seed:=, spec 8) added to the seed of every random
+    segment: `arena`, and `excite` with `signal: multisine`. A segment without a seed counts as seed 0, so any
+    flight seed (0 included) gives shifted multisine phases. Other segments are unchanged."""
+    if not _is_int(seed):
+        raise PlanError([f"seed: integer required, got {seed!r}"])
+    segments = []
+    for sg in plan.segments:
+        if sg.type == "arena" or (sg.type == "excite" and sg.params.get("signal") == "multisine"):
+            sg = Segment(sg.index, sg.type, dict(sg.params, seed=(sg.params.get("seed") or 0) + seed))
+        segments.append(sg)
+    return replace(plan, segments=tuple(segments))
 
 
 def load_plan(path) -> Plan:

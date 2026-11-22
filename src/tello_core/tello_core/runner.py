@@ -218,11 +218,12 @@ class RunnerCore:
 def flight_record(*, flight_id: str, session: str, started: str, plan_path: str, plan: Plan, backend: str,
                   drone_info: dict, lab, soft_box: Box, hard_box: Box, notes: str, software: str,
                   runner: RunnerCore | None = None, ended: str | None = None,
-                  start_stamp: float | None = None) -> dict:
+                  start_stamp: float | None = None, seed: int | None = None) -> dict:
     """The flight.yaml content (spec section 8). `lab` is a tello_core.lab.LabConfig.
 
     `start_stamp` is the runner node's start time on the ROS clock (float s): event counts only include events
     stamped at or after it, and the dataset builder applies the same cut to the bag (spec 15.15). None -> null.
+    `seed` is the flight-level seed (flight.launch.py seed:=) or None.
     """
     counts = dict(runner.event_counts) if runner else {}
     return {
@@ -232,7 +233,7 @@ def flight_record(*, flight_id: str, session: str, started: str, plan_path: str,
         "ended": ended,
         "start_stamp": start_stamp,
         "result": runner.result if runner and runner.result else "running",
-        "plan": {"path": plan_path, "name": plan.name, "sha256": plan.source_sha256,
+        "plan": {"path": plan_path, "name": plan.name, "sha256": plan.source_sha256, "seed": seed,
                  "volume_shrink": plan.volume_shrink, "stick_max": list(plan.stick_max)},
         "backend": backend,
         "drone": {"serial": drone_info.get("serial", "unknown"), "sdk": drone_info.get("sdk", "unknown")},

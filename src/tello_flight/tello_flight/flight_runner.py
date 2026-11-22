@@ -7,7 +7,8 @@ offers /flight_runner/abort, and writes flight.yaml (and session.yaml if absent)
 while airborne, it keeps spinning while the core settles (spec 15.18) and exits only once the core is done, so
 the recording covers the landing.
 
-Parameters: plan_file, lab_file, flight_dir, flight_id, session, backend, notes, repo_dir.
+Parameters: plan_file, lab_file, flight_dir, flight_id, session, backend, notes, repo_dir, seed ("" or an
+integer: flight-level seed, tello_core.plan.with_seed), operator (written to session.yaml).
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ from tello_interfaces.msg import FlightSegment, TelloEvent, TelloStatus
 from tello_core.flight_state import FlightState
 from tello_core.lab import load_lab
 from tello_core.mocap import yaw_of_quat
-from tello_core.plan import load_plan
+from tello_core.plan import load_plan, with_seed
 from tello_core.runner import RunnerConfig, RunnerCore, flight_record
 from tello_driver.qos import LATCHED
 from tello_driver.ros_time import monotonic_clock
@@ -48,8 +49,13 @@ class FlightRunner(Node):
         self.session = p("session", "").value
         self.backend = p("backend", "fake").value
         self.notes = p("notes", "").value
+        self.operator = p("operator", "").value
         self.software = software_version(p("repo_dir", ".").value)
+        seed = str(p("seed", "").value).strip()
+        self.seed = int(seed) if seed else None
         self.plan = load_plan(self.plan_file)
+        if self.seed is not None:
+            self.plan = with_seed(self.plan, self.seed)
         self.mono = monotonic_clock(self)
         pre = self.lab.preflight
         self.core = RunnerCore(self.plan, self.lab.soft_box, self.lab.executor,
@@ -99,7 +105,7 @@ class FlightRunner(Node):
         if not session_file.exists():
             write_yaml(session_file, session_record(session=self.session, backend=self.backend,
                                                     drone_info=self.info, lab_file=self.lab.source_path,
-                                                    lab_name=self.lab.name))
+                                                    lab_name=self.lab.name, operator=self.operator))
 
     def _srv_abort(self, req, res):
         self.core.abort("operator")
@@ -163,7 +169,7 @@ class FlightRunner(Node):
                             plan_path=self.plan_file, plan=self.plan, backend=self.backend, drone_info=self.info,
                             lab=self.lab, soft_box=self.soft_used, hard_box=self.lab.hard_box, notes=self.notes,
                             software=self.software, runner=self.core, ended=ended,
-                            start_stamp=self.t_node_start * 1e-9)
+                            start_stamp=self.t_node_start * 1e-9, seed=self.seed)
         write_yaml(self.flight_dir / "flight.yaml", rec)
 
 

@@ -209,6 +209,8 @@ def test_flight_record_start_stamp():
               hard_box=lab.hard_box, notes="", software="abc123", runner=rc)
     assert flight_record(**kw)["start_stamp"] is None
     assert flight_record(**kw, start_stamp=1795000000.123456)["start_stamp"] == 1795000000.123456
+    assert flight_record(**kw)["plan"]["seed"] is None
+    assert flight_record(**kw, seed=7)["plan"]["seed"] == 7
 
 
 def test_config_validation():
