@@ -54,15 +54,26 @@ class MocapTracker:
     A sample is rejected if it is non-finite, not newer than the last accepted one, below `z_floor`, or if it
     jumps more than `thr_pos` (from the last accepted sample extrapolated with its velocity) or `thr_yaw`.
     Thresholds grow by (3 + n_hold) / 3 while samples keep being rejected (after Švrčina), so a long glitch
-    cannot lock the tracker out. Velocity: finite difference on source stamps, first-order low-pass (tau)."""
+    cannot lock the tracker out. Velocity: finite difference on source stamps, first-order low-pass (tau).
+
+    Unusable stamps: after STAMP_BAD_LIMIT consecutive samples whose stamp is zero, non-finite or not newer than
+    the last accepted one, the tracker differences the ARRIVAL times instead, when the caller passes them, so a
+    Vicon source with unusable stamps can still be flown. It returns to the stamps after STAMP_GOOD_LIMIT
+    consecutive good ones. `stamps_usable` tells which is in use. Stamps themselves are never modified."""
+
+    STAMP_BAD_LIMIT = 5
+    STAMP_GOOD_LIMIT = 10
 
     def __init__(self, thr_pos: float = 0.3, thr_yaw: float = 0.5, z_floor: float = -0.2,
                  heading_offset: float = 0.0, tau: float = 0.05):
         self.thr_pos, self.thr_yaw, self.z_floor = thr_pos, thr_yaw, z_floor
         self.heading_offset, self.tau = heading_offset, tau
         self.received = self.accepted = self.rejected = 0
+        self.stamps_usable = True
         self._n_hold = 0
-        self._t = None
+        self._bad = self._good = 0
+        self._t = None                          # stamp of the last accepted sample
+        self._ta = None                         # arrival of the last accepted sample (None if not given)
         self._p = None
         self._yaw = None
         self._v = (0.0, 0.0, 0.0)
@@ -72,17 +83,30 @@ class MocapTracker:
         self.rejected += 1
         self._n_hold += 1
 
-    def update(self, t: float, p, q) -> TrackOutput | None:
+    def _track_stamps(self, t: float, arrival: float | None) -> bool:
+        """Update the stamp mode; return whether this sample's stamp is good."""
+        good = math.isfinite(t) and t > 0.0 and (self._t is None or t > self._t)
+        self._bad, self._good = (0, self._good + 1) if good else (self._bad + 1, 0)
+        if self.stamps_usable and self._bad >= self.STAMP_BAD_LIMIT and arrival is not None:
+            self.stamps_usable = False
+        elif not self.stamps_usable and self._good >= self.STAMP_GOOD_LIMIT:
+            self.stamps_usable = True
+        return good
+
+    def update(self, t: float, p, q, arrival: float | None = None) -> TrackOutput | None:
+        """One raw sample: `t` is its source stamp, `arrival` (optional) its arrival time on the caller's clock."""
         self.received += 1
-        vals = [t, *p, *q]
-        if not all(math.isfinite(v) for v in vals) or p[2] < self.z_floor:
+        good_stamp = self._track_stamps(t, arrival)
+        tb, last = (t, self._t) if self.stamps_usable else (arrival, self._ta)
+        if (self.stamps_usable and not good_stamp) or tb is None or \
+                not all(math.isfinite(v) for v in [tb, *p, *q]) or p[2] < self.z_floor:
             self._reject()
             return None
         q = rotate_yaw(q, self.heading_offset)
         yaw = yaw_of_quat(q)
         p = (float(p[0]), float(p[1]), float(p[2]))
-        if self._t is not None:
-            dt = t - self._t
+        if last is not None:
+            dt = tb - last
             if dt <= 0.0:
                 self._reject()
                 return None
@@ -100,7 +124,7 @@ class MocapTracker:
                 a = dt / (self.tau + dt)
                 self._v = tuple(self._v[i] + a * (v_raw[i] - self._v[i]) for i in range(3))
                 self._r = self._r + a * (r_raw - self._r)
-        self._t, self._p, self._yaw, self._n_hold = t, p, yaw, 0
+        self._t, self._ta, self._p, self._yaw, self._n_hold = t, arrival, p, yaw, 0
         self.accepted += 1
         return TrackOutput(p, q, yaw, self._v, self._r)
 
@@ -148,6 +172,12 @@ class MocapSimulator:
         self._t_next = None
         self._t0 = None
         self._skip = 0
+
+    @property
+    def t0(self) -> float | None:
+        """Input time of the first processed sample: the reference of the emulated clock drift, so
+        stamp = t + clock_offset + clock_drift_ppm * 1e-6 * (t - t0). None before the first sample."""
+        return self._t0
 
     def process(self, t: float, p, yaw: float) -> SimSample | None:
         prm = self.prm

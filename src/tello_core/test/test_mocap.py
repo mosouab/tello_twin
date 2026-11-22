@@ -38,8 +38,8 @@ def test_clock_offset_does_not_change_velocity():
 def test_jump_rejected_then_threshold_grows():
     tr = MocapTracker(thr_pos=0.3)
     for k in range(10):
-        assert tr.update(k * 0.01, (0.0, 0.0, 1.0), quat_of_yaw(0.0)) is not None
-    results = [tr.update(0.1 + k * 0.01, (0.55, 0.0, 1.0), quat_of_yaw(0.0)) for k in range(4)]
+        assert tr.update(1.0 + k * 0.01, (0.0, 0.0, 1.0), quat_of_yaw(0.0)) is not None
+    results = [tr.update(1.1 + k * 0.01, (0.55, 0.0, 1.0), quat_of_yaw(0.0)) for k in range(4)]
     # thresholds 0.3, 0.4, 0.5 reject the 0.55 m jump; 0.6 accepts it
     assert [r is None for r in results] == [True, True, True, False]
     assert tr.rejected == 3 and tr.accepted == 11
@@ -59,7 +59,7 @@ def test_invalid_samples_are_rejected(p, q, t):
 
 
 def test_heading_offset_is_applied():
-    out = MocapTracker(heading_offset=0.2).update(0.0, (0.0, 0.0, 1.0), quat_of_yaw(0.1))
+    out = MocapTracker(heading_offset=0.2).update(1.0, (0.0, 0.0, 1.0), quat_of_yaw(0.1))
     assert out.yaw == pytest.approx(0.3) and yaw_of_quat(out.q) == pytest.approx(0.3)
 
 
@@ -110,3 +110,42 @@ def test_simulator_keeps_jittery_input_at_its_rate():
     rng = np.random.default_rng(1)
     ts = [k * 0.01 + float(rng.uniform(0.0, 0.004)) for k in range(500)]      # 100 Hz, up to 4 ms late
     assert sum(sim.process(t, (0.0, 0.0, 1.0), 0.0) is not None for t in ts) == 500
+
+
+def test_zero_stamps_fall_back_to_arrival_times():
+    tr = MocapTracker()
+    outs = [tr.update(0.0, (0.5 * k * 0.01, 0.0, 1.0), quat_of_yaw(0.0), arrival=100.0 + k * 0.01)
+            for k in range(60)]
+    assert outs[:MocapTracker.STAMP_BAD_LIMIT - 1] == [None] * (MocapTracker.STAMP_BAD_LIMIT - 1)
+    assert all(o is not None for o in outs[MocapTracker.STAMP_BAD_LIMIT - 1:])
+    assert not tr.stamps_usable
+    assert outs[-1].v[0] == pytest.approx(0.5, rel=1e-3)
+
+
+def test_good_stamps_take_over_again():
+    tr = MocapTracker()
+    for k in range(20):                                   # stamp_mode none first
+        tr.update(0.0, (0.0, 0.0, 1.0), quat_of_yaw(0.0), arrival=10.0 + k * 0.01)
+    assert not tr.stamps_usable
+    rng = np.random.default_rng(0)
+    out = None
+    for k in range(20, 120):                              # then good stamps, with very jittery arrivals
+        t = 5.0 + k * 0.01
+        out = tr.update(t, (0.5 * (t - 5.2), 0.0, 1.0), quat_of_yaw(0.0),
+                        arrival=10.0 + k * 0.01 + float(rng.uniform(0, 0.004)))
+    assert tr.stamps_usable
+    assert out.v[0] == pytest.approx(0.5, rel=1e-3)        # differenced on the clean stamps
+
+
+def test_bad_stamps_without_arrival_are_still_rejected():
+    tr = MocapTracker()
+    assert all(tr.update(0.0, (0.0, 0.0, 1.0), quat_of_yaw(0.0)) is None for _ in range(20))
+    assert tr.stamps_usable and tr.rejected == 20
+
+
+def test_simulator_reports_its_drift_reference():
+    sim = MocapSimulator(MocapSimParams(drop_prob=0.0))
+    assert sim.t0 is None
+    s = sim.process(50.0, (0.0, 0.0, 1.0), 0.0)
+    sim.process(50.01, (0.0, 0.0, 1.0), 0.0)
+    assert sim.t0 == 50.0 and s.stamp == pytest.approx(50.0 + 0.35)
