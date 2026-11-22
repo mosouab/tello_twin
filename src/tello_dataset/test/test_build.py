@@ -9,7 +9,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from tello_dataset.bag import FlightError, read_flight
+from tello_dataset.bag import Event, FlightError, Segment, read_flight
 from tello_dataset.build import COLUMNS, BuildOptions, build_flight, build_one, flight_window
 from tello_dataset.vicon import quat_to_euler
 
@@ -122,3 +122,17 @@ def test_rate_option(raw):
     assert np.allclose(np.diff(table["t"]), 0.02) and q["rate_hz"] == 50.0
     with pytest.raises(ValueError):
         BuildOptions(rate=0.0)
+
+
+def test_truncation_is_credited_to_the_cut_excite_segment(raw):
+    cut = copy.deepcopy(raw)
+    ex = next(i for i, s in enumerate(cut.segments) if s.type == "excite")
+    t = (cut.segments[ex].stamp + cut.segments[ex + 1].stamp) / 2
+    # as the runner publishes a cut: the recenter goto first, then the event, in the same tick
+    cut.segments.insert(ex + 1, Segment(t, 99, "goto", "recenter", True, "{}"))
+    cut.events.append(Event(t + 0.0005, "segment_truncated", cut.flight["flight_id"]))
+    _, q = build_flight(cut)
+    flags = [(s["type"], s["name"], s["truncated"]) for s in q["segments"]]
+    assert flags[ex] == ("excite", cut.segments[ex].name, True)
+    assert flags[ex + 1] == ("goto", "recenter", False)
+    assert sum(f[2] for f in flags) == 1

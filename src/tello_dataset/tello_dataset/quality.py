@@ -73,13 +73,20 @@ def quality_report(raw, vt, table: dict, heading: tuple, tel_delay, tel_per: dic
     counts = collections.Counter(e.type for e in raw.events)
     failsafe = sorted(t for t in counts if t in FAILSAFE_EVENTS)
     t_start, t_end = window
+    # Only excite segments are cut short, and the runner announces the recenter goto before it publishes the
+    # segment_truncated event, so each event belongs to the latest excite segment started at or before it.
+    truncated = set()
+    for e in raw.events:
+        if e.type == "segment_truncated":
+            cut = [i for i, s in enumerate(raw.segments) if s.type == "excite" and s.stamp <= e.stamp]
+            if cut:
+                truncated.add(cut[-1])
     segments = []
     for i, s in enumerate(raw.segments):
         end = raw.segments[i + 1].stamp if i + 1 < len(raw.segments) else t_end
         segments.append({"index": s.index, "type": s.type, "name": s.name, "closed_loop": s.closed_loop,
                          "t_start": _num(s.stamp - t_start, 3), "duration": _num(end - s.stamp, 3),
-                         "truncated": any(e.type == "segment_truncated" and s.stamp <= e.stamp < end
-                                          for e in raw.events)})
+                         "truncated": i in truncated})
     theta0, spread, n_theta, sign_resolved = heading
     checks = {
         "vicon_jitter": fit.jitter_p95 * 1e3 <= THRESHOLDS["vicon_jitter_p95_ms"],
