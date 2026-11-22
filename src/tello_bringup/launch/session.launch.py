@@ -1,5 +1,5 @@
-"""Session launch (spec section 8): tello_node, the Vicon adapter, the emulated Vicon (fake backend) and the
-safety console.
+"""Session launch (spec section 8): tello_node, the Vicon adapter, clock_check (writes clock_check.yaml into the
+session folder on exit), the emulated Vicon (fake backend) and the safety console.
 
     ros2 launch tello_bringup session.launch.py [backend:=fake] [session:=YYYY-MM-DD_a] [lab_file:=...]
                                                 [console:=xterm|none] [dataset_root:=./dataset]
@@ -28,6 +28,8 @@ def setup(context):
         Node(package="tello_driver", executable="tello_node", name="tello_node", output="screen",
              parameters=[{"lab_file": lab_file, "backend": backend}]),
         Node(package="tello_mocap", executable="mocap_adapter", name="mocap_adapter", output="screen", parameters=lab),
+        Node(package="tello_mocap", executable="clock_check", name="clock_check", output="screen",
+             parameters=[{"lab_file": lab_file, "output_dir": str(sdir)}]),
     ]
     if backend == "fake":
         actions.append(Node(package="tello_mocap", executable="mocap_sim", name="mocap_sim", output="screen",

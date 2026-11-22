@@ -1,8 +1,10 @@
 """mocap_sim (spec 6.2): emulates the lab's Vicon node from /sim/truth/odom.
 
 Publishes on the lab's raw topic and type (lab.yaml), with noise, dropped frames, network delay and a clock
-offset plus drift on the stamps. The values used are latched on /sim/mocap_sim/config. The service
-/mocap_sim/pause (SetBool) stops the output, to test the Vicon-loss failsafe.
+offset plus drift on the stamps. The values used are latched on /sim/mocap_sim/config; it is published again
+with `t0` (the drift reference, a truth time) once the first sample is processed, so the dataset builder can
+compute the true stamp-to-laptop mapping. Frame id: `arena` (spec 4.1). The service /mocap_sim/pause (SetBool)
+stops the output, to test the Vicon-loss failsafe.
 
 Parameters (override MocapSimParams): rate, clock_offset, clock_drift_ppm, drop_prob, noise_pos, stamp_mode, seed.
 """
@@ -40,14 +42,17 @@ class MocapSim(Node):
         self.sim = MocapSimulator(self.prm)
         m = self.lab.mocap
         self.pub = self.create_publisher(TYPES[m.raw_type], m.raw_topic, 10)
-        cfg = dict(self.prm.as_dict(), topic=m.raw_topic, type=m.raw_type)
-        self.create_publisher(String, "/sim/mocap_sim/config", LATCHED).publish(
-            String(data=yaml.safe_dump(cfg, sort_keys=True)))
+        self.cfg = dict(self.prm.as_dict(), topic=m.raw_topic, type=m.raw_type, t0=None)
+        self.pub_cfg = self.create_publisher(String, "/sim/mocap_sim/config", LATCHED)
+        self._publish_config()
         self.create_subscription(Odometry, "/sim/truth/odom", self._on_truth, qos_profile_sensor_data)
         self.create_service(SetBool, "~/pause", self._srv_pause)
         self.queue: collections.deque = collections.deque()
         self.paused = False
         self.create_timer(0.002, self._release)
+
+    def _publish_config(self) -> None:
+        self.pub_cfg.publish(String(data=yaml.safe_dump(self.cfg, sort_keys=True)))
 
     def _srv_pause(self, req, res):
         self.paused = bool(req.data)
@@ -57,6 +62,9 @@ class MocapSim(Node):
     def _on_truth(self, m: Odometry) -> None:
         pp, q = m.pose.pose.position, m.pose.pose.orientation
         s = self.sim.process(stamp_to_seconds(m.header.stamp), (pp.x, pp.y, pp.z), yaw_of_quat((q.x, q.y, q.z, q.w)))
+        if self.cfg["t0"] is None and self.sim.t0 is not None:
+            self.cfg["t0"] = self.sim.t0
+            self._publish_config()
         if s is not None and not self.paused:
             self.queue.append(s)
 
@@ -65,7 +73,7 @@ class MocapSim(Node):
         m = self.lab.mocap
         while self.queue and self.queue[0].release <= now:
             s = self.queue.popleft()
-            header = Header(stamp=seconds_to_stamp(s.stamp), frame_id="vicon_world")
+            header = Header(stamp=seconds_to_stamp(s.stamp), frame_id="arena")
             self.pub.publish(build_pose(m.raw_type, header, s.p, s.q, m.rigid_body))
 
 

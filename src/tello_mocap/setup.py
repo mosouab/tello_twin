@@ -18,5 +18,6 @@ setup(
     license="MIT",
     tests_require=["pytest"],
     entry_points={"console_scripts": ["mocap_adapter = tello_mocap.mocap_adapter:main",
-                                      "mocap_sim = tello_mocap.mocap_sim:main"]},
+                                      "mocap_sim = tello_mocap.mocap_sim:main",
+                                      "clock_check = tello_mocap.clock_check:main"]},
 )
