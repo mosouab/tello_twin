@@ -3,7 +3,8 @@ import math
 import numpy as np
 import pytest
 
-from tello_core.sync import align_vicon, huber_line, lower_envelope, stamps_usable
+from tello_core.sync import (ClockCheck, DelayEstimate, align_vicon, combine_delays, fit_fopdt, huber_line,
+                             lower_envelope, stamps_usable, xcorr_delay)
 
 T0 = 1_795_000_000.0          # laptop epoch-like times, as in the bags
 
@@ -118,3 +119,105 @@ def test_align_vicon_rejects_non_finite_input():
         align_vicon([1.0, 2.0], [1.0, math.nan], 100.0)
     with pytest.raises(ValueError):
         align_vicon([1.0, 2.0], [1.0, 2.0], math.inf)
+
+
+def smooth_signal(t, seed=0):
+    rng = np.random.default_rng(seed)
+    f = rng.uniform(0.2, 1.5, 6)
+    ph = rng.uniform(0, 2 * np.pi, 6)
+    return sum(np.sin(2 * np.pi * fi * t + p) for fi, p in zip(f, ph))
+
+
+def test_xcorr_recovers_a_10hz_telemetry_delay():
+    t_v = np.arange(0.0, 40.0, 0.01)                              # Vicon-like, 100 Hz
+    a = smooth_signal(t_v)
+    t_tel = np.arange(0.0, 40.0, 0.1)                             # telemetry, 10 Hz, stamped 40 ms late
+    b = np.round(smooth_signal(t_tel) * 10) / 10                  # quantised like the SDK
+    est = xcorr_delay(t_v, a, t_tel + 0.04, b)
+    assert est.lag == pytest.approx(0.04, abs=0.010)              # spec 11.1: within 10 ms at 10 Hz
+    assert est.sharpness >= 0.5
+
+
+def test_xcorr_constant_signal_gives_nan():
+    t = np.arange(0.0, 20.0, 0.01)
+    est = xcorr_delay(t, np.ones_like(t), t, np.sin(t))
+    assert math.isnan(est.lag) and est.sharpness == 0.0
+
+
+def test_combine_delays_takes_the_sharpness_weighted_median():
+    out = combine_delays([DelayEstimate(0.041, 0.99, 0.99), DelayEstimate(0.058, 0.95, 0.95),
+                          DelayEstimate(0.044, 0.93, 0.93), DelayEstimate(math.nan, math.nan, 0.0)])
+    assert out.lag == pytest.approx(0.044)                 # the quantised outlier (58 ms) does not pull it
+    assert out.sharpness == 0.99 and out.peak == 0.99
+    assert combine_delays([DelayEstimate(0.04, 0.9, 0.9), DelayEstimate(0.10, 0.3, 0.3)]).lag == 0.04
+    assert math.isnan(combine_delays([DelayEstimate(0.1, 0.1, 0.05)]).lag)
+
+
+def simulate_fopdt(u, dt, K, k, delay, noise=0.0, seed=0):
+    d = int(round(delay / dt))
+    y = np.zeros(u.size)
+    a = math.exp(-k * dt)
+    for n in range(u.size - 1):
+        un = u[n - d] if n >= d else 0.0
+        y[n + 1] = a * y[n] + (1 - a) * K * un
+    return y + np.random.default_rng(seed).normal(0, noise, u.size)
+
+
+def test_fit_fopdt_recovers_delay_gain_and_rate():
+    dt = 0.01
+    t = np.arange(0.0, 12.0, dt)
+    u = np.where((t > 2) & (t < 3), 0.3, 0.0) - np.where((t > 3) & (t < 4), 0.3, 0.0)   # doublet
+    y = simulate_fopdt(u, dt, K=1.065, k=2.5, delay=0.6, noise=0.002)
+    fit = fit_fopdt(u, y, dt, np.ones(t.size, dtype=bool))
+    assert fit.delay == pytest.approx(0.6, abs=0.02)
+    assert fit.gain == pytest.approx(1.065, rel=0.05)
+    assert fit.rate == pytest.approx(2.5, rel=0.15)
+
+
+def test_fit_fopdt_without_excitation_is_nan():
+    fit = fit_fopdt(np.zeros(500), np.zeros(500), 0.01, np.ones(500, dtype=bool))
+    assert math.isnan(fit.delay) and fit.rows == 0
+
+
+def test_xcorr_finds_the_delay_of_an_inverted_signal():
+    t = np.arange(0.0, 40.0, 0.01)
+    a = smooth_signal(t)
+    est = xcorr_delay(t, a, t + 0.1, -a)
+    assert est.lag == pytest.approx(0.1, abs=0.002) and est.peak < -0.9
+
+
+def test_clock_check_passes_a_good_stream():
+    t, stamps, arrivals, _ = vicon_stream(seconds=70.0, drop_prob=0.001, spikes=False)
+    cc = ClockCheck(expected_rate=100.0, window=60.0)
+    for a, s in zip(arrivals, stamps):
+        cc.add(a, s)
+    r = cc.report()
+    assert r.span <= 60.0 and r.frames < 6100
+    assert r.rate == pytest.approx(100.0, rel=0.01)
+    assert r.offset == pytest.approx(-0.35, abs=0.003)
+    assert r.drift_ppm == pytest.approx(-20.0, abs=5.0)
+    assert r.stamps_usable and r.ok
+    assert "stamps usable" in r.line() and r.as_dict()["ok"] is True
+
+
+def test_clock_check_flags_drops_jitter_and_unusable_stamps():
+    t, stamps, arrivals, _ = vicon_stream(seconds=30.0, drop_prob=0.05)
+    rng = np.random.default_rng(1)
+    arrivals = arrivals + rng.uniform(0.0, 0.012, arrivals.size)      # 12 ms of jitter
+    cc = ClockCheck(expected_rate=100.0)
+    for a in arrivals:
+        cc.add(a, 0.0)                                                # stamp_mode none
+    r = cc.report()
+    assert not r.stamps_usable and math.isnan(r.offset) and math.isnan(r.drift_ppm)
+    assert not r.drops_ok and not r.jitter_ok and not r.ok
+    assert "STAMPS UNUSABLE" in r.line()
+    assert ClockCheck(100.0).report() is None
+
+
+def test_xcorr_slow_signal_with_offset_is_not_biased():
+    t_v = np.arange(0.0, 20.0, 0.01)                              # height-like: takeoff ramp, plateau, landing
+    z = np.clip(t_v * 0.4, 0.0, 1.0) - np.clip((t_v - 16.0) * 0.3, 0.0, 1.0)
+    t_tel = np.arange(0.0, 20.0, 0.1)
+    h = np.round((np.clip(t_tel * 0.4, 0.0, 1.0) - np.clip((t_tel - 16.0) * 0.3, 0.0, 1.0)) * 100) / 100
+    est = xcorr_delay(t_v, z, t_tel + 0.04, h)
+    assert est.lag == pytest.approx(0.04, abs=0.010)

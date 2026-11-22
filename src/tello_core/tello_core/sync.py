@@ -189,3 +189,202 @@ def _align_fallback(arrivals: np.ndarray, nominal: float) -> ClockFit:
     return ClockFit("fallback", t_ref, math.nan, period / nominal - 1.0, float(period),
                     float(np.percentile(arrivals - times, 95)), int(arrivals.size),
                     max(span - int(np.unique(k).size), 0), int(np.count_nonzero(np.diff(k) == 0)), times)
+
+
+@dataclass(frozen=True)
+class DelayEstimate:
+    lag: float             # s, positive: the second signal is late
+    peak: float            # correlation at the peak, signed: negative means one signal has the opposite sign
+    sharpness: float       # (|peak| - median |corr|) / (1 - median |corr|) over the searched lags, 0..1
+
+
+def xcorr_delay(t_a, a, t_b, b, lag_min: float = -0.5, lag_max: float = 1.0, step: float = 0.001) -> DelayEstimate:
+    """Lag L maximising |corr(a(t), b(t + L))| (spec 6.4 step 3), searched from lag_min to lag_max at `step`.
+
+    Both signals are resampled onto a common `step` grid over their overlap. At each lag the Pearson
+    correlation of the overlapping parts is computed exactly (FFT for the cross products, prefix sums for the
+    per-lag means and variances), so slow signals with large offsets, such as height, are not biased towards
+    zero lag. The absolute value is searched so that a telemetry axis with the opposite sign still gives its
+    delay; the sign shows in `peak`. NaNs when a signal is constant."""
+    t_a, a, t_b, b = (np.asarray(v, dtype=float) for v in (t_a, a, t_b, b))
+    ka, kb = np.isfinite(t_a) & np.isfinite(a), np.isfinite(t_b) & np.isfinite(b)
+    t_a, a, t_b, b = t_a[ka], a[ka], t_b[kb], b[kb]
+    nan = DelayEstimate(math.nan, math.nan, 0.0)
+    if t_a.size < 2 or t_b.size < 2:
+        return nan
+    lo, hi = max(t_a[0], t_b[0]), min(t_a[-1], t_b[-1])
+    if hi - lo < 4 * (lag_max - lag_min):
+        return nan
+    grid = np.arange(lo, hi, step)
+    x = np.interp(grid, t_a, a)
+    y = np.interp(grid, t_b, b)
+    sx, sy = float(np.std(x)), float(np.std(y))
+    if sx < 1e-9 or sy < 1e-9:
+        return nan
+    x, y = (x - x.mean()) / sx, (y - y.mean()) / sy           # conditioning only; Pearson is scale-free
+    n = grid.size
+    nfft = 1 << int(2 * n - 1).bit_length()
+    c = np.fft.irfft(np.conj(np.fft.rfft(x, nfft)) * np.fft.rfft(y, nfft), nfft)   # c[k] = sum_t x[t] y[t+k]
+    lags = np.arange(int(round(lag_min / step)), int(round(lag_max / step)) + 1)
+    px, py = np.concatenate([[0.0], np.cumsum(x)]), np.concatenate([[0.0], np.cumsum(y)])
+    pxx, pyy = np.concatenate([[0.0], np.cumsum(x * x)]), np.concatenate([[0.0], np.cumsum(y * y)])
+    # overlap at lag k: x[i0:i1] with y[i0 + k:i1 + k]
+    i0, i1 = np.maximum(0, -lags), n - np.maximum(0, lags)
+    m = (i1 - i0).astype(float)
+    sxs, sys_ = px[i1] - px[i0], py[i1 + lags] - py[i0 + lags]
+    sxx, syy = pxx[i1] - pxx[i0], pyy[i1 + lags] - pyy[i0 + lags]
+    cov = c[lags % nfft] - sxs * sys_ / m
+    var = np.maximum((sxx - sxs * sxs / m) * (syy - sys_ * sys_ / m), 1e-300)
+    vals = cov / np.sqrt(var)
+    mag = np.abs(vals)
+    i = int(np.argmax(mag))
+    peak, med = float(vals[i]), float(np.median(mag))
+    lag = lags[i] * step
+    if 0 < i < mag.size - 1:                        # parabolic refinement between grid lags
+        y0, y1, y2 = mag[i - 1], mag[i], mag[i + 1]
+        den = y0 - 2 * y1 + y2
+        if den < 0:
+            lag += 0.5 * (y0 - y2) / den * step
+    sharp = float(np.clip((abs(peak) - med) / (1.0 - med), 0.0, 1.0)) if med < 1.0 else 0.0
+    return DelayEstimate(float(lag), peak, sharp)
+
+
+def combine_delays(estimates: list[DelayEstimate], min_sharpness: float = 0.1) -> DelayEstimate:
+    """Sharpness-weighted median of the lags (spec 6.4 step 3): one biased signal (for example the SDK's
+    0.1 m/s-quantised vertical speed) cannot pull the result. Estimates below min_sharpness are ignored; the
+    result's sharpness and peak are those of the sharpest estimate."""
+    good = [e for e in estimates if math.isfinite(e.lag) and e.sharpness >= min_sharpness]
+    if not good:
+        return DelayEstimate(math.nan, math.nan, max([e.sharpness for e in estimates], default=0.0))
+    ordered = sorted(good, key=lambda e: e.lag)
+    cum = np.cumsum([e.sharpness for e in ordered])
+    lag = ordered[int(np.searchsorted(cum, 0.5 * cum[-1]))].lag
+    best = max(good, key=lambda e: e.sharpness)
+    return DelayEstimate(float(lag), best.peak, best.sharpness)
+
+
+@dataclass(frozen=True)
+class FopdtFit:
+    delay: float           # s
+    gain: float            # output units per unit input (steady state)
+    rate: float            # 1/s, first-order rate k (time constant 1/k)
+    r2: float              # fit quality of the increments
+    rows: int              # regression rows used
+
+
+def fit_fopdt(u, y, dt: float, mask, delays=None, min_rows: int = 50, min_input_std: float = 0.01) -> FopdtFit:
+    """First order plus delay, y' = k (K u(t - delay) - y), fitted on a regular grid (spec 6.4 step 4).
+
+    For each candidate delay (default 0 to 1.2 s in 10 ms steps), least squares on the discrete model
+    y[n+1] - y[n] = (a - 1) y[n] + b u[n - d] over the rows where mask[n] and mask[n+1] hold; the delay with the
+    smallest increment residual wins. K = b / (1 - a), k = -ln(a) / dt. NaNs when the input is not excited."""
+    u, y = np.asarray(u, dtype=float), np.asarray(y, dtype=float)
+    mask = np.asarray(mask, dtype=bool)
+    nan = FopdtFit(math.nan, math.nan, math.nan, math.nan, 0)
+    if delays is None:
+        delays = np.arange(0.0, 1.2 + 1e-9, 0.01)
+    best = None
+    for tau in delays:
+        d = int(round(tau / dt))
+        n = np.arange(d, y.size - 1)
+        ok = mask[n] & mask[n + 1] & np.isfinite(y[n]) & np.isfinite(y[n + 1]) & np.isfinite(u[n - d])
+        n = n[ok]
+        if n.size < min_rows or float(np.std(u[n - d])) < min_input_std:
+            continue
+        A = np.column_stack([y[n], u[n - d]])
+        inc = y[n + 1] - y[n]
+        coef = np.linalg.lstsq(A, inc, rcond=None)[0]
+        ss = float(np.sum((inc - A @ coef) ** 2))
+        if best is None or ss < best[0]:
+            tot = float(np.sum((inc - inc.mean()) ** 2))
+            best = (ss, tau, coef, 1.0 - ss / tot if tot > 0 else math.nan, int(n.size))
+    if best is None:
+        return nan
+    _, tau, (am1, b), r2, rows = best
+    a = am1 + 1.0
+    if not (0.0 < a < 1.0):
+        return FopdtFit(float(tau), math.nan, math.nan, r2, rows)
+    return FopdtFit(float(tau), float(b / (1.0 - a)), float(-math.log(a) / dt), r2, rows)
+
+
+@dataclass(frozen=True)
+class ClockReport:
+    """clock_check statistics over its window (spec 6.3)."""
+    frames: int
+    span: float            # s, arrival time covered
+    rate: float            # Hz
+    expected_rate: float
+    dropped_pct: float
+    offset: float          # s, 5th percentile of arrival - stamp (NaN when stamps are unusable)
+    jitter: float          # s, 95th minus 5th percentile of arrival - mapped time (drift removed)
+    drift_ppm: float       # laptop against Vicon clock (NaN when stamps are unusable)
+    stamps_usable: bool
+    rate_ok: bool
+    drops_ok: bool
+    jitter_ok: bool
+
+    @property
+    def ok(self) -> bool:
+        """Pass/fail (spec 6.3). Unusable stamps are a warning, not a failure: the builder uses the fallback."""
+        return self.rate_ok and self.drops_ok and self.jitter_ok
+
+    def as_dict(self) -> dict:
+        return {"frames": self.frames, "span_s": round(self.span, 3), "rate_hz": round(self.rate, 3),
+                "expected_rate_hz": self.expected_rate, "dropped_pct": round(self.dropped_pct, 3),
+                "offset_ms": None if math.isnan(self.offset) else round(self.offset * 1e3, 3),
+                "jitter_ms": round(self.jitter * 1e3, 3),
+                "drift_ppm": None if math.isnan(self.drift_ppm) else round(self.drift_ppm, 2),
+                "stamps_usable": self.stamps_usable,
+                "checks": {"rate": self.rate_ok, "drops": self.drops_ok, "jitter": self.jitter_ok}, "ok": self.ok}
+
+    def line(self) -> str:
+        mark = lambda ok: "ok" if ok else "FAIL"   # noqa: E731
+        offset = "n/a" if math.isnan(self.offset) else f"{self.offset * 1e3:.1f} ms"
+        drift = "n/a" if math.isnan(self.drift_ppm) else f"{self.drift_ppm:+.1f} ppm"
+        stamps = "stamps usable" if self.stamps_usable else "STAMPS UNUSABLE (builder will use the fallback)"
+        return (f"rate {self.rate:.1f} Hz ({mark(self.rate_ok)}) | drops {self.dropped_pct:.2f} % "
+                f"({mark(self.drops_ok)}) | offset {offset} | jitter {self.jitter * 1e3:.2f} ms "
+                f"({mark(self.jitter_ok)}) | drift {drift} | {stamps}")
+
+
+class ClockCheck:
+    """Sliding-window Vicon timing statistics for clock_check (spec 6.3). Feed (arrival, stamp) pairs."""
+
+    RATE_TOLERANCE = 0.05          # rate within 5 % of expected
+    MAX_DROPPED_PCT = 1.0          # drops < 1 %
+    MAX_JITTER = 0.005             # jitter < 5 ms
+
+    def __init__(self, expected_rate: float, window: float = 60.0):
+        if not (expected_rate > 0 and window > 0):
+            raise ValueError("ClockCheck: expected_rate and window must be > 0")
+        self.expected_rate, self.window = float(expected_rate), float(window)
+        self._arrival: list[float] = []
+        self._stamp: list[float] = []
+
+    def add(self, arrival: float, stamp: float) -> None:
+        self._arrival.append(float(arrival))
+        self._stamp.append(float(stamp))
+        cut = arrival - self.window
+        i = 0
+        while i < len(self._arrival) and self._arrival[i] < cut:
+            i += 1
+        if i:
+            del self._arrival[:i]
+            del self._stamp[:i]
+
+    def report(self) -> ClockReport | None:
+        """Statistics over the current window, or None with fewer than 2 samples."""
+        if len(self._arrival) < 2:
+            return None
+        arrival, stamp = np.asarray(self._arrival), np.asarray(self._stamp)
+        span = float(arrival[-1] - arrival[0])
+        rate = (arrival.size - 1) / span if span > 0 else math.nan
+        fit = align_vicon(stamp, arrival, self.expected_rate)
+        resid = arrival - fit.times
+        jitter = float(np.percentile(resid, 95) - np.percentile(resid, 5))
+        usable = fit.mode == "source"
+        offset = float(np.percentile(arrival - stamp, ENVELOPE_PERCENTILE)) if usable else math.nan
+        return ClockReport(int(arrival.size), span, rate, self.expected_rate, fit.dropped_pct, offset, jitter,
+                           fit.drift_ppm if usable else math.nan, usable,
+                           bool(abs(rate - self.expected_rate) <= self.RATE_TOLERANCE * self.expected_rate),
+                           bool(fit.dropped_pct < self.MAX_DROPPED_PCT), bool(jitter < self.MAX_JITTER))
