@@ -29,6 +29,15 @@ def interp_with_gaps(ts, values, grid, max_gap: float):
     return (out if two_d else out[:, 0]), valid
 
 
+def unwrap_finite(values) -> np.ndarray:
+    """np.unwrap over the finite values only: a NaN (a missing SDK field) stays NaN and does not spread into
+    the rest of the signal, as it does with np.unwrap."""
+    v = np.array(values, dtype=float)
+    ok = np.isfinite(v)
+    v[ok] = np.unwrap(v[ok])
+    return v
+
+
 def hold(ts, values, grid, max_age: float = math.inf):
     """Zero-order hold: at each grid time, the last sample at or before it, if not older than `max_age`.
     NaN before the first sample and beyond max_age. `ts` must be increasing. Returns (out, valid)."""

@@ -14,7 +14,7 @@ import numpy as np
 from tello_core.sync import DelayEstimate, combine_delays, xcorr_delay
 
 from .bag import Series
-from .resample import hold
+from .resample import hold, unwrap_finite
 
 CONTINUOUS = ("roll", "pitch", "yaw", "vel_x", "vel_y", "vel_z", "acc_x", "acc_y", "acc_z", "height", "tof",
               "baro")
@@ -32,7 +32,7 @@ def telemetry_delay(tel: Series, grid, vic: dict, window) -> tuple[DelayEstimate
     lo, hi = grid[window][0], grid[window][-1]
     sel = (tel.stamp >= lo) & (tel.stamp <= hi)
     t_tel = tel.stamp[sel]
-    tel_yaw = np.unwrap(tel.cols["yaw"][sel])
+    tel_yaw = unwrap_finite(tel.cols["yaw"][sel])
     tel_rate = np.gradient(tel_yaw, t_tel) if t_tel.size >= 3 else np.full(t_tel.size, np.nan)
     pairs = {"yaw_rate": (vic["yaw_rate"], tel_rate), "vel_z": (vic["vel_z"], tel.cols["vel_z"][sel]),
              "height": (vic["pos_z"], tel.cols["height"][sel])}
@@ -56,7 +56,7 @@ def telemetry_columns(tel: Series, grid, delay: float) -> dict[str, np.ndarray]:
     for name in CONTINUOUS:
         v = tel.cols[name].astype(float)
         if name == "yaw":
-            v = np.unwrap(v)
+            v = unwrap_finite(v)
         out = np.interp(grid, ts, v) if ts.size >= 2 else np.full(grid.size, np.nan)
         cols[f"tel_{name}"] = np.where(valid, out, np.nan)
     for name in HELD:
