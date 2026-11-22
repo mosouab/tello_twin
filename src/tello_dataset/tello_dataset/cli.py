@@ -62,7 +62,7 @@ def main(argv=None) -> int:
             for d in dirs:
                 try:
                     print(summary(build_one(d, a.out, BuildOptions(rate=a.rate))))
-                except (FlightError, ValueError) as e:
+                except Exception as e:                      # noqa: BLE001 one bad flight must not stop the rest
                     failures += 1
                     print(f"{d.name}: FAILED: {e}", file=sys.stderr)
             print(f"{len(dirs) - failures} of {len(dirs)} flights built into {a.out}")

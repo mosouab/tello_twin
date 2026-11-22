@@ -13,6 +13,7 @@ import numpy as np
 import yaml
 
 from . import __version__
+from .bag import FlightError
 from .build import COLUMNS
 
 SOURCES = {"fake": "fake", "sim": "sim", "sdk": "real"}
@@ -49,13 +50,25 @@ for _n in ("vel_x", "vel_y", "vel_z"):
     COLUMN_DOCS[f"tel_{_n}"] = "m/s, SDK telemetry (axes per tello_core.sdk), delay-corrected"
 for _n in ("acc_x", "acc_y", "acc_z"):
     COLUMN_DOCS[f"tel_{_n}"] = "m/s^2, SDK telemetry, delay-corrected"
-COLUMN_DOCS.update({"tel_height": "m, SDK h", "tel_tof": "m, SDK tof", "tel_baro": "m, SDK baro",
+COLUMN_DOCS.update({"tel_height": "m, SDK h", "tel_tof": "m, SDK tof", "tel_baro": "SDK baro value, unconverted (as TelloTelemetry)",
                     "tel_battery": "%, held", "tel_temp_low": "degC, held", "tel_temp_high": "degC, held"})
 
 
 def load_quality(processed_dir) -> list[dict]:
-    """Every <flight_id>.quality.json in the folder, sorted by flight id."""
-    qs = [json.loads(p.read_text()) for p in Path(processed_dir).glob("*.quality.json")]
+    """Every <flight_id>.quality.json in the folder, sorted by flight id. FlightError if the folder is missing
+    or a file is not a quality report."""
+    folder = Path(processed_dir)
+    if not folder.is_dir():
+        raise FlightError(f"{folder}: no such processed folder")
+    qs = []
+    for p in sorted(folder.glob("*.quality.json")):
+        try:
+            q = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise FlightError(f"{p}: not valid JSON ({e})") from e
+        if not (isinstance(q, dict) and isinstance(q.get("flight_id"), str)):
+            raise FlightError(f"{p}: not a tello_dataset quality report (no flight_id)")
+        qs.append(q)
     return sorted(qs, key=lambda q: q["flight_id"])
 
 
@@ -77,12 +90,18 @@ def manifest_row(q: dict) -> dict:
 
 def write_manifest(processed_dir) -> Path:
     """manifest.csv: one row per flight (spec 9.3). Empty cells for unknown values."""
+    rows = []
+    for q in load_quality(processed_dir):
+        try:
+            rows.append(manifest_row(q))
+        except (KeyError, TypeError, AttributeError) as e:
+            raise FlightError(f"{q['flight_id']}: incomplete quality report (missing {e})") from e
     path = Path(processed_dir) / "manifest.csv"
-    with path.open("w", newline="") as f:
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=MANIFEST_FIELDS, lineterminator="\n")
         w.writeheader()
-        for q in load_quality(processed_dir):
-            w.writerow({k: ("" if v is None else v) for k, v in manifest_row(q).items()})
+        for row in rows:
+            w.writerow({k: ("" if v is None else v) for k, v in row.items()})
     return path
 
 
@@ -118,7 +137,7 @@ def write_card(processed_dir) -> Path:
         "- SDK telemetry is quantised (deg, dm/s, cm) and its axis signs depend on the hand-carry check.",
         "- Flights that fail a quality check are flagged in the manifest, never removed.", ""]
     path = Path(processed_dir) / "README.md"
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
 
@@ -131,10 +150,12 @@ def write_splits(processed_dir, seed: int = 0, val: float = 0.15, test: float = 
     path = Path(processed_dir) / "splits.yaml"
     if path.exists() and not force:
         raise FileExistsError(f"{path} exists; splits are fixed once written (use --force to replace)")
-    ids = [q["flight_id"] for q in load_quality(processed_dir) if q["passed"] or not passed_only]
+    ids = [q["flight_id"] for q in load_quality(processed_dir) if q.get("passed") or not passed_only]
+    if not ids:
+        raise ValueError(f"split: no {'passing ' if passed_only else ''}flights in {processed_dir}")
     order = [ids[i] for i in np.random.default_rng(seed).permutation(len(ids))]
     n_test, n_val = int(round(test * len(ids))), int(round(val * len(ids)))
     data = {"seed": seed, "passed_only": passed_only, "test": sorted(order[:n_test]),
             "val": sorted(order[n_test:n_test + n_val]), "train": sorted(order[n_test + n_val:])}
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
