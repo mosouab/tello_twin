@@ -1,5 +1,5 @@
 session: fixture
-created: '2026-11-22T17:19:05+01:00'
+created: '2026-11-22T17:23:38+01:00'
 backend: fake
 operator: ''
 drone:
@@ -7,5 +7,5 @@ drone:
   sdk: fake
 lab_file: src/tello_bringup/config/lab.yaml
 lab_name: "IBISC voli\xE8re (placeholder dimensions)"
-ros_domain_id: '76'
+ros_domain_id: '96'
 rmw: rmw_fastrtps_cpp (default)

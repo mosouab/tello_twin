@@ -1,8 +1,8 @@
 flight_id: fixture_01_ident_short
 session: fixture
-started: '2026-11-22T17:19:05+01:00'
-ended: '2026-11-22T17:19:33+01:00'
-start_stamp: 1795364345.3199525
+started: '2026-11-22T17:23:38+01:00'
+ended: '2026-11-22T17:24:07+01:00'
+start_stamp: 1795364618.6558864
 result: completed
 plan:
   path: src/tello_flight/plans/ident_short.yaml
@@ -54,7 +54,7 @@ setup:
   prop_guards: true
   payload: none
   floor: describe the floor texture (the Tello's downward camera depends on it)
-software: 47a3a11-dirty
+software: c5bc763-dirty
 notes: ''
 segments: 12
 events: {}

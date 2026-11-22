@@ -32,8 +32,9 @@ sys.path.insert(0, str(REPO / "src" / "tello_dataset"))
 from tello_dataset.bag import TOPICS  # noqa: E402
 
 
-def trim(bag_dir: Path, dst: Path, topics: list[str]) -> int:
-    """Copy the messages of `topics` from every MCAP file in bag_dir into one zstd-compressed MCAP file."""
+def trim(bag_dir: Path, dst: Path, topics: list[str], since: int | None = None, until: int | None = None) -> int:
+    """Copy the messages of `topics` from every MCAP file in bag_dir into one zstd-compressed MCAP file; with
+    `since`/`until` (log time, ns), only messages in [since, until)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     n = 0
     with open(dst, "wb") as out:
@@ -42,7 +43,7 @@ def trim(bag_dir: Path, dst: Path, topics: list[str]) -> int:
         schemas, channels = {}, {}
         for src in sorted(bag_dir.glob("*.mcap")):
             with open(src, "rb") as f:
-                for schema, channel, message in make_reader(f).iter_messages(topics=topics, log_time_order=True):
+                for schema, channel, message in make_reader(f).iter_messages(topics=topics, start_time=since, end_time=until, log_time_order=True):
                     skey, ckey = (src, schema.id), (src, channel.id)
                     if skey not in schemas:
                         schemas[skey] = w.register_schema(schema.name, schema.encoding, schema.data)
@@ -54,6 +55,28 @@ def trim(bag_dir: Path, dst: Path, topics: list[str]) -> int:
                     n += 1
         w.finish()
     return n
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """Stop a launch and every process it started. Each launch runs in its own process group: SIGINT to the
+    group (a clean ros2 launch shutdown), then SIGTERM, then SIGKILL, and finally SIGKILL to whatever is left in
+    the group, so no node outlives the script."""
+    for sig, grace in ((signal.SIGINT, 30.0), (signal.SIGTERM, 10.0), (signal.SIGKILL, 5.0)):
+        if proc.poll() is not None:
+            break
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=grace)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)          # leftovers whose launch is already gone
+    except ProcessLookupError:
+        pass
 
 
 def relative(path: str) -> str:
@@ -68,15 +91,20 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="tello_fixture_"))
     common = [f"session:={SESSION}", "backend:=fake", f"dataset_root:={root}"]
     session = subprocess.Popen(["ros2", "launch", "tello_bringup", "session.launch.py", "console:=none", *common],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    flight = None
     try:
         time.sleep(3.0)
         plan = REPO / "src" / "tello_flight" / "plans" / f"{PLAN}.yaml"
-        subprocess.run(["ros2", "launch", "tello_bringup", "flight.launch.py", f"plan:={plan}", *common], env=env,
-                       stdout=subprocess.DEVNULL, check=True, timeout=180)
+        flight = subprocess.Popen(["ros2", "launch", "tello_bringup", "flight.launch.py", f"plan:={plan}", *common],
+                                  env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+        if flight.wait(timeout=180) != 0:
+            print(f"flight launch failed (exit {flight.returncode})", file=sys.stderr)
+            return 1
     finally:
-        session.send_signal(signal.SIGINT)
-        session.wait(timeout=30)
+        if flight is not None:
+            stop(flight)
+        stop(session)
     src = root / "fake" / "raw" / SESSION / f"{SESSION}_01_{PLAN}"
     flight = yaml.safe_load((src / "flight.yaml").read_text())
     if flight.get("result") != "completed":

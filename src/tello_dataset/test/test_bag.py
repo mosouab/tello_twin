@@ -59,3 +59,21 @@ def test_a_bag_split_into_several_files_reads_the_same(tmp_path, raw):
     split = read_flight(dst)
     assert len(split.vicon) == len(raw.vicon) and len(split.telemetry) == len(raw.telemetry)
     assert np.array_equal(split.vicon.arrival, raw.vicon.arrival) and len(split.segments) == len(raw.segments)
+
+
+def test_split_files_are_read_in_receive_time_order(tmp_path, raw):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from make_fixture import trim                       # the fixture tool's MCAP copier (mcap only, no ROS)
+    from tello_dataset.bag import TOPICS
+
+    dst = tmp_path / "raw" / "s" / FLIGHT.name
+    (dst / "bag").mkdir(parents=True)
+    shutil.copy(FLIGHT / "flight.yaml", dst / "flight.yaml")
+    topics = [raw.flight["vicon"]["topic"], *TOPICS]
+    mid = int(np.median(raw.vicon.arrival) * 1e9)
+    trim(FLIGHT / "bag", dst / "bag" / "bag_2.mcap", topics, until=mid)       # first half of the flight
+    trim(FLIGHT / "bag", dst / "bag" / "bag_10.mcap", topics, since=mid)      # second half, but sorts first by name
+    split = read_flight(dst)
+    assert np.array_equal(split.vicon.arrival, raw.vicon.arrival)
+    assert np.all(np.diff(split.telemetry.arrival) >= 0) and len(split.telemetry) == len(raw.telemetry)
