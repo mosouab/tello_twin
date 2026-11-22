@@ -91,3 +91,30 @@ def test_align_vicon_rejects_bad_input():
         align_vicon([1.0], [1.0], 100.0)
     with pytest.raises(ValueError):
         align_vicon([1.0, 2.0], [1.0, 2.0], 0.0)
+
+
+def test_align_fallback_spreads_a_stall_burst():
+    t, _, arrivals, _ = vicon_stream(drop_prob=0.0, spikes=False, seed=1)
+    for s in range(300, t.size - 20, 500):                       # every 5 s, 5 frames arrive at once
+        arrivals[s:s + 5] = arrivals[s + 4] + 1e-5 * np.arange(5)
+    fit = align_vicon(np.zeros_like(arrivals), arrivals, expected_rate=100.0)
+    err = fit.times - t
+    assert fit.dropped == 0 and fit.merged == 0
+    assert float(np.max(np.abs(err - np.median(err)))) < 0.001
+
+
+def test_align_fallback_counts_what_it_cannot_separate():
+    t, _, arrivals, n_drop = vicon_stream(rate=200.0, seed=3)    # delay spikes up to 6 ms > the 5 ms period
+    fit = align_vicon(np.zeros_like(arrivals), arrivals, expected_rate=200.0)
+    err = fit.times - t
+    distinct = np.concatenate([[True], np.diff(fit.times) > 0])
+    assert 0 < fit.merged < 0.002 * arrivals.size
+    assert abs(fit.dropped - n_drop) <= fit.merged
+    assert float(np.median(np.abs(err[distinct] - np.median(err)))) < 0.0005
+
+
+def test_align_vicon_rejects_non_finite_input():
+    with pytest.raises(ValueError):
+        align_vicon([1.0, 2.0], [1.0, math.nan], 100.0)
+    with pytest.raises(ValueError):
+        align_vicon([1.0, 2.0], [1.0, 2.0], math.inf)

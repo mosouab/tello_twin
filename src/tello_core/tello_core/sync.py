@@ -75,7 +75,7 @@ def huber_line(x, y, delta: float | None = None, iterations: int = 50) -> tuple[
     return float(coef[0]), float(coef[1])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class ClockFit:
     """Result of align_vicon. `times` are the Vicon samples on the laptop clock."""
     mode: str              # "source" or "fallback"
@@ -86,6 +86,7 @@ class ClockFit:
     jitter_p95: float      # s, 95th percentile of arrival - mapped time
     frames: int            # samples received
     dropped: int           # frames missing according to the frame clock
+    merged: int            # fallback: samples left on the same frame as the one before (0 in source mode)
     times: np.ndarray      # mapped times, one per sample
 
     @property
@@ -111,8 +112,10 @@ def align_vicon(stamps, arrivals, expected_rate: float) -> ClockFit:
     arrivals = np.asarray(arrivals, dtype=float)
     if stamps.shape != arrivals.shape or arrivals.size < 2:
         raise ValueError("align_vicon: need at least 2 samples with one stamp per arrival")
-    if not (expected_rate > 0):
-        raise ValueError("align_vicon: expected_rate must be > 0")
+    if not (math.isfinite(expected_rate) and expected_rate > 0):
+        raise ValueError("align_vicon: expected_rate must be a finite number > 0")
+    if not np.all(np.isfinite(arrivals)):
+        raise ValueError("align_vicon: arrivals must be finite")
     if stamps_usable(stamps):
         return _align_source(stamps, arrivals)
     return _align_fallback(arrivals, 1.0 / expected_rate)
@@ -129,21 +132,32 @@ def _align_source(stamps: np.ndarray, arrivals: np.ndarray) -> ClockFit:
     times = stamps + a + b * x
     period = float(np.median(np.diff(stamps)))
     return ClockFit("source", t_ref, a, b, period, float(np.percentile(arrivals - times, 95)), int(stamps.size),
-                    _dropped_from_intervals(np.diff(stamps), period), times)
+                    _dropped_from_intervals(np.diff(stamps), period), 0, times)
 
 
-def _frame_index(rel: np.ndarray, c: float, period: float, floor_k: int | None = None) -> np.ndarray:
+def _frame_index(rel: np.ndarray, c: float, period: float, prev_k: int | None = None) -> np.ndarray:
     """Frame index against the frame clock c + period * k. A sample up to 0.75 period above the envelope (or
-    0.25 below) stays in its frame. The index never decreases."""
-    k = np.floor((rel - c) / period + 0.25).astype(np.int64)
-    if floor_k is not None:
-        k = np.maximum(k, floor_k)
-    k = np.maximum.accumulate(k)
-    # a very late sample lands in the next frame and collides with that frame's own sample: move it back when
-    # the frame before is free
-    for i in np.flatnonzero(np.diff(k) == 0):
-        if (i == 0 and floor_k is None) or (i > 0 and k[i - 1] < k[i] - 1):
-            k[i] -= 1
+    0.25 below) stays in its frame. The index never decreases, and stays above `prev_k` (the last frame of the
+    previous window) where it can.
+
+    Samples that land on one frame (a stall then a catch-up burst, or delays over 0.75 period) are spread back
+    over the free frames just below it, in order: never forward, never onto prev_k or below. Samples that still
+    share a frame are counted as merged by the caller."""
+    raw = np.maximum.accumulate(np.floor((rel - c) / period + 0.25).astype(np.int64))
+    if prev_k is not None:
+        raw = np.maximum(raw, prev_k)
+    k = raw.copy()
+    prev = prev_k
+    i, n = 0, raw.size
+    while i < n:
+        j = i
+        while j + 1 < n and raw[j + 1] == raw[i]:
+            j += 1
+        v, m = int(raw[i]), j - i + 1
+        start = v - (m - 1) if prev is None else max(v - (m - 1), prev + 1)
+        k[i:j + 1] = np.minimum(start + np.arange(m), v)
+        prev = int(k[j])
+        i = j + 1
     return k
 
 
@@ -162,7 +176,7 @@ def _align_fallback(arrivals: np.ndarray, nominal: float) -> ClockFit:
         if c is None:                                       # first window: anchor on the nominal period
             k0 = np.rint(rel[sel] / nominal)
             c = float(np.percentile(rel[sel] - nominal * k0, ENVELOPE_PERCENTILE))
-        kw = _frame_index(rel[sel], c, period, None if last is None else last)
+        kw = _frame_index(rel[sel], c, period, last)
         k[sel] = kw
         last = int(kw[-1])
         ex.append(float(np.median(kw)))
@@ -174,4 +188,4 @@ def _align_fallback(arrivals: np.ndarray, nominal: float) -> ClockFit:
     span = int(k[-1] - k[0] + 1)
     return ClockFit("fallback", t_ref, math.nan, period / nominal - 1.0, float(period),
                     float(np.percentile(arrivals - times, 95)), int(arrivals.size),
-                    max(span - int(np.unique(k).size), 0), times)
+                    max(span - int(np.unique(k).size), 0), int(np.count_nonzero(np.diff(k) == 0)), times)
