@@ -96,3 +96,50 @@ def format_state(t: TelemetrySample) -> str:
         ("agx", _f2(1000 * t.acc_x / G)), ("agy", _f2(-1000 * t.acc_y / G)), ("agz", _f2(-1000 * t.acc_z / G)),
     ]
     return ";".join(f"{k}:{v}" for k, v in items) + ";\r\n"
+
+
+def format_rc(rc: tuple[int, int, int, int]) -> str:
+    """Format a validated SDK rc tuple (a, b, c, d) in [-100, 100] as 'rc a b c d'."""
+    if len(rc) != 4:
+        raise ValueError(f"rc must have 4 integers, got {rc!r}")
+    out: list[int] = []
+    for v in rc:
+        if isinstance(v, bool) or not isinstance(v, int) or not (-100 <= v <= 100):
+            raise ValueError(f"rc values must be integers in [-100, 100], got {rc!r}")
+        out.append(v)
+    return f"rc {out[0]} {out[1]} {out[2]} {out[3]}"
+
+
+def parse_rc(cmd: str) -> tuple[int, int, int, int] | None:
+    """Parse 'rc a b c d' into a 4-tuple of ints in [-100, 100], or None if invalid."""
+    parts = cmd.strip().split()
+    if len(parts) != 5 or parts[0] != "rc":
+        return None
+    try:
+        vals = tuple(int(p) for p in parts[1:])
+    except ValueError:
+        return None
+    return vals if all(-100 <= v <= 100 for v in vals) else None
+
+
+def classify_reply(text: str) -> tuple[str, str]:
+    """Classify a Tello SDK command reply: ('empty' | 'ok' | 'error' | 'value', stripped)."""
+    s = text.strip()
+    if not s:
+        return "empty", ""
+    low = s.lower()
+    if low == "ok":
+        return "ok", "ok"
+    if low == "error" or low.startswith("error ") or low == "forced stop":
+        return "error", s
+    return "value", s
+
+
+def parse_battery_reply(text: str) -> float | None:
+    """Parse a 'battery?' reply into a percentage in [0, 100], or None."""
+    s = text.strip()
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) and 0.0 <= v <= 100.0 else None

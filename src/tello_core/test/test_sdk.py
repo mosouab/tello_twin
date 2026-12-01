@@ -2,7 +2,8 @@ import math
 
 import pytest
 
-from tello_core.sdk import G, TelemetrySample, format_state, parse_state
+from tello_core.sdk import (G, TelemetrySample, classify_reply, format_rc, format_state, parse_battery_reply,
+                            parse_rc, parse_state)
 
 STD = ("pitch:1;roll:-2;yaw:90;vgx:5;vgy:-3;vgz:2;templ:60;temph:62;tof:110;h:100;bat:87;"
        "baro:156.81;time:12;agx:-6.00;agy:1.00;agz:-999.00;\r\n")
@@ -56,3 +57,40 @@ def test_format_then_parse_rounds_like_the_sdk():
 def test_format_wraps_yaw():
     t = parse_state(format_state(TelemetrySample(yaw=2 * math.pi + 0.1)))
     assert t.yaw == pytest.approx(math.radians(6))
+
+
+def test_format_and_parse_rc():
+    assert format_rc((0, 20, -15, 100)) == "rc 0 20 -15 100"
+    assert parse_rc("rc 0 20 -15 100") == (0, 20, -15, 100)
+    assert parse_rc("rc -100 0 0 100\r\n") == (-100, 0, 0, 100)
+    assert parse_rc("rc 101 0 0 0") is None
+    assert parse_rc("rc 0 0 0") is None
+    assert parse_rc("takeoff") is None
+    for bad in [(101, 0, 0, 0), (-101, 0, 0, 0), (0, 0, 0), (True, 0, 0, 0), (0.5, 0, 0, 0)]:
+        with pytest.raises(ValueError):
+            format_rc(bad)
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("", ("empty", "")),
+    ("  \r\n", ("empty", "")),
+    ("ok", ("ok", "ok")),
+    ("OK\r\n", ("ok", "ok")),
+    ("error", ("error", "error")),
+    ("error Auto land", ("error", "error Auto land")),
+    ("error No valid imu", ("error", "error No valid imu")),
+    ("forced stop", ("error", "forced stop")),
+    ("0TQZ8890001", ("value", "0TQZ8890001")),
+    ("20\r\n", ("value", "20")),
+])
+def test_classify_reply(raw, expected):
+    assert classify_reply(raw) == expected
+
+
+def test_parse_battery_reply():
+    assert parse_battery_reply("85\r\n") == 85.0
+    assert parse_battery_reply("0") == 0.0
+    assert parse_battery_reply("100") == 100.0
+    assert parse_battery_reply("105") is None
+    assert parse_battery_reply("-1") is None
+    assert parse_battery_reply("ok") is None

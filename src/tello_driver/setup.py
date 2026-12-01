@@ -17,5 +17,8 @@ setup(
     description="tello_node and its drone backends.",
     license="MIT",
     tests_require=["pytest"],
-    entry_points={"console_scripts": ["tello_node = tello_driver.tello_node:main"]},
+    entry_points={"console_scripts": [
+        "tello_node = tello_driver.tello_node:main",
+        "fake_tello_udp = tello_driver.fake_tello_udp:main",
+    ]},
 )
