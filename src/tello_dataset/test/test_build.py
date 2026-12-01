@@ -1,6 +1,7 @@
 """The builder on the recorded fake fixture (spec 11.1): fixture/raw/fixture/fixture_01_ident_short, made by
 make_fixture.py (ident_short on the fake backend, mocap_sim defaults: 0.35 s offset, 20 ppm drift, 1 % drops)."""
 import copy
+import dataclasses
 import math
 import shutil
 from pathlib import Path
@@ -10,8 +11,9 @@ import pyarrow.parquet as pq
 import pytest
 
 from tello_dataset.bag import Event, FlightError, Segment, read_flight
-from tello_dataset.build import COLUMNS, BuildOptions, build_flight, build_one, flight_window
-from tello_dataset.vicon import quat_to_euler
+from tello_dataset.build import COLUMNS, BuildOptions, build_flight, build_one, flight_window, vicon_settings
+from tello_dataset.quality import THRESHOLDS
+from tello_dataset.vicon import ViconSettings, quat_to_euler
 
 FLIGHT = Path(__file__).parent / "data" / "fixture" / "raw" / "fixture" / "fixture_01_ident_short"
 
@@ -136,3 +138,90 @@ def test_truncation_is_credited_to_the_cut_excite_segment(raw):
     assert flags[ex] == ("excite", cut.segments[ex].name, True)
     assert flags[ex + 1] == ("goto", "recenter", False)
     assert sum(f[2] for f in flags) == 1
+
+
+@pytest.mark.parametrize("same_stamp", [True, False])
+def test_a_frozen_vicon_source_gives_invalid_rows(raw, same_stamp):
+    # 2 s inside the x doublet where the source republishes the sample just before: the same stamp and pose
+    # (a cached message on a timer), or a frozen pose under fresh increasing stamps; arrivals are kept
+    frozen = copy.deepcopy(raw)
+    t0, _ = flight_window(raw)
+    v = frozen.vicon
+    idx = np.flatnonzero((v.arrival > t0 + 10.5) & (v.arrival < t0 + 12.5))
+    before = idx[0] - 1
+    if same_stamp:
+        v.stamp[idx] = v.stamp[before]
+    for k in v.cols:
+        v.cols[k][idx] = v.cols[k][before]
+    table, q = build_flight(frozen)
+    assert q["vicon"]["stamp_mode"] == "source"            # repeats are dropped, not taken for bad stamps
+    t = table["t"]
+    assert not table["mocap_valid"][(t > 10.51) & (t < 12.49)].any()
+    assert q["vicon"]["rejected_pct"] >= 100.0 * idx.size / len(raw.vicon)
+
+
+def test_vicon_lost_at_mid_flight_fails_the_loss_check(raw):
+    cut = copy.deepcopy(raw)
+    t0, t1 = flight_window(raw)
+    keep = cut.vicon.arrival < (t0 + t1) / 2                # the stream stops half way: no interior gap
+    cut.vicon.stamp, cut.vicon.arrival = cut.vicon.stamp[keep], cut.vicon.arrival[keep]
+    cut.vicon.cols = {k: c[keep] for k, c in cut.vicon.cols.items()}
+    _, q = build_flight(cut)
+    assert q["vicon"]["window_invalid_pct"] > 40.0
+    assert q["vicon"]["window_invalid_pct"] == pytest.approx(100.0 - q["vicon"]["valid_pct"], abs=1e-3)
+    assert q["checks"]["vicon_loss"] is False and q["passed"] is False
+
+
+@pytest.mark.parametrize("when, fails", [("after_landing", False), ("mid_flight", True)])
+def test_only_failsafe_events_within_the_flight_count(raw, when, fails):
+    ev = copy.deepcopy(raw)
+    t0, t1 = flight_window(raw)
+    ev.events.append(Event(t1 + 1.0 if when == "after_landing" else (t0 + t1) / 2, "link_lost", "test"))
+    _, q = build_flight(ev)
+    assert q["events"]["counts"]["link_lost"] == 1 and q["events"]["failsafe"] == ["link_lost"]
+    assert q["events"]["failsafe_in_flight"] == (["link_lost"] if fails else [])
+    assert q["checks"]["no_failsafe_events"] is (not fails)
+
+
+def test_quality_reports_the_window_rate_result_and_heading_source(built):
+    _, q = built
+    assert q["vicon"]["window_invalid_pct"] == pytest.approx(100.0 - q["vicon"]["valid_pct"], abs=1e-3)
+    assert q["vicon"]["window_invalid_pct"] <= THRESHOLDS["vicon_loss_pct"]
+    assert q["vicon"]["median_rate_hz"] == pytest.approx(100.0, abs=1.0)
+    assert q["result"] == "completed" and q["events"]["failsafe_in_flight"] == []
+    assert q["heading"]["theta0_source"] == "estimated"
+
+
+def test_vicon_settings_override_only_the_recorded_keys(raw):
+    base = ViconSettings()
+    assert vicon_settings(raw.flight, base) == base                # the fixture predates the recorded settings
+    rec = {"vicon": {"topic": "/vicon/tello/pose", "expected_rate": 200.0, "thr_yaw": 0.4}}
+    assert vicon_settings(rec, base) == dataclasses.replace(base, expected_rate=200.0, thr_yaw=0.4)
+    junk = {"vicon": {"thr_pos": math.nan, "z_floor": None, "expected_rate": "fast", "thr_yaw": True}}
+    assert vicon_settings(junk, base) == base
+    full = {"vicon": {"expected_rate": 120, "thr_pos": 0.25, "thr_yaw": 0.6, "z_floor": -0.1}}
+    assert vicon_settings(full, dataclasses.replace(base, max_gap=0.04)) == ViconSettings(
+        expected_rate=120.0, thr_pos=0.25, thr_yaw=0.6, z_floor=-0.1, max_gap=0.04)
+
+
+def test_the_build_uses_the_recorded_z_floor(raw, built):
+    high = copy.deepcopy(raw)
+    high.flight["vicon"]["z_floor"] = 0.5                  # the takeoff below 0.5 m is then rejected
+    table, q = build_flight(high)
+    t = table["t"]
+    # the fixture's first Vicon message arrives ~45 ms after takeoff, so check the climb after t = 0.1 s
+    assert not table["mocap_valid"][t < 0.5].any() and built[0]["mocap_valid"][(t >= 0.1) & (t < 0.5)].all()
+    assert q["vicon"]["rejected_pct"] > built[1]["vicon"]["rejected_pct"]
+
+
+def test_an_unestimable_heading_uses_the_lab_offset(raw):
+    hovering = copy.deepcopy(raw)
+    hovering.flight["vicon"]["heading_offset"] = 0.3
+    hovering.segments = [dataclasses.replace(s, type="hover") if s.type == "excite" else s
+                         for s in hovering.segments]       # no forward excite: theta0 cannot be estimated
+    table, q = build_flight(hovering)
+    assert q["heading"]["samples"] < 10 and q["heading"]["theta0_source"] == "lab"
+    assert q["heading"]["theta0_rad"] == pytest.approx(0.3)
+    ok = table["mocap_valid"]
+    _, _, yaw_q = quat_to_euler(table["qx"][ok], table["qy"][ok], table["qz"][ok], table["qw"][ok])
+    assert float(np.max(np.abs(np.angle(np.exp(1j * (yaw_q - table["yaw"][ok])))))) < 1e-6

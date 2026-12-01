@@ -67,18 +67,24 @@ def validate(times, xyz, quat, s: ViconSettings) -> np.ndarray:
 @dataclass
 class ViconTrack:
     fit: ClockFit
+    stamps: np.ndarray                # stamps passed to align_vicon (frozen repeats removed)
     received: int
-    rejected: int                     # samples dropped: offline validation, or sharing a frame time (fallback)
+    rejected: int                     # samples dropped: frozen repeats, offline validation, or merged fallback frames
     cols: dict[str, np.ndarray]       # on the grid: pos_x/y/z, roll, pitch, yaw (unwrapped, uncorrected),
     #                                   vel_x/y/z, acc_x/y/z, yaw_rate, mocap_valid
 
 
 def vicon_track(vicon: Series, grid, rate: float, s: ViconSettings = ViconSettings()) -> ViconTrack:
     """Steps 2-5 of spec 9.2 on the Vicon series, sampled on `grid` (laptop times, regular at `rate`)."""
-    fit = align_vicon(vicon.stamp, vicon.arrival, s.expected_rate)
+    raw_pose = np.column_stack([vicon.cols[k] for k in ("x", "y", "z", "qx", "qy", "qz", "qw")])
+    fresh = np.ones(raw_pose.shape[0], dtype=bool)
+    if raw_pose.shape[0] >= 2:        # frozen source: identical consecutive raw poses are dropped before sync
+        fresh[1:] = np.any(raw_pose[1:] != raw_pose[:-1], axis=1)
+    stamps, arrivals = vicon.stamp[fresh], vicon.arrival[fresh]
+    fit = align_vicon(stamps, arrivals, s.expected_rate)
     times = fit.times
     keep = np.concatenate([[True], np.diff(times) > 0])          # fallback may map two samples to one frame
-    c = {k: v[keep] for k, v in vicon.cols.items()}
+    c = {k: v[fresh][keep] for k, v in vicon.cols.items()}
     times = times[keep]
     xyz = np.column_stack([c["x"], c["y"], c["z"]])
     quat = np.column_stack([c["qx"], c["qy"], c["qz"], c["qw"]])
@@ -99,7 +105,8 @@ def vicon_track(vicon: Series, grid, rate: float, s: ViconSettings = ViconSettin
         cols[f"acc_{axis}"] = savgol(on_grid[:, i], w, s.sg_order, 2, dt)[crop]
     cols["yaw_rate"] = savgol(on_grid[:, 5], w, s.sg_order, 1, dt)[crop]
     cols["mocap_valid"] = valid[crop]
-    return ViconTrack(fit, int(vicon.stamp.size), int(np.count_nonzero(~ok)) + int(np.count_nonzero(~keep)), cols)
+    rejected = int(np.count_nonzero(~fresh)) + int(np.count_nonzero(~keep)) + int(np.count_nonzero(~ok))
+    return ViconTrack(fit, stamps, int(vicon.stamp.size), rejected, cols)
 
 
 def estimate_heading_offset(vel_x, vel_y, yaw, mask, u_x, rate: float, min_speed: float = 0.2):

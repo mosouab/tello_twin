@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -73,13 +73,36 @@ def _segment_axes(params_json: str) -> list:
         return []
 
 
+def _finite_number(mapping, key: str, positive: bool = False) -> float | None:
+    if not isinstance(mapping, dict) or key not in mapping:
+        return None
+    val = mapping[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    if not math.isfinite(f) or (positive and f <= 0.0):
+        return None
+    return f
+
+
+def vicon_settings(flight: dict, base: ViconSettings = ViconSettings()) -> ViconSettings:
+    """Override `base` with the Vicon settings recorded in `flight.yaml`, ignoring missing or invalid entries."""
+    vic = flight.get("vicon") if isinstance(flight, dict) else None
+    overrides = {}
+    for key, positive in (("expected_rate", True), ("thr_pos", True), ("thr_yaw", True), ("z_floor", False)):
+        val = _finite_number(vic, key, positive=positive)
+        if val is not None:
+            overrides[key] = val
+    return replace(base, **overrides) if overrides else base
+
+
 def build_flight(raw: RawFlight, opts: BuildOptions = BuildOptions()) -> tuple[dict, dict]:
     """The output table (column name -> array, in COLUMNS order) and the quality report of one flight."""
     t_start, t_end = flight_window(raw)
     n = int(math.floor((t_end - t_start) * opts.rate + 1e-6)) + 1
     t = np.arange(n) / opts.rate                   # exact; epoch times only enter through t_abs
     grid = t_start + t
-    vt = vicon_track(raw.vicon, grid, opts.rate, opts.vicon)
+    vt = vicon_track(raw.vicon, grid, opts.rate, vicon_settings(raw.flight, opts.vicon))
     v = vt.cols
 
     # labels (spec 9.2 step 9)
@@ -103,11 +126,20 @@ def build_flight(raw: RawFlight, opts: BuildOptions = BuildOptions()) -> tuple[d
         for a in AXES:
             cmds[f"{prefix}_{a}"], _ = hold(series.stamp, series.cols[a], grid, max_age)
 
-    # heading offset (step 4), from forward excite segments on the x axis
+    # heading offset (step 4), from forward excite segments on the x axis; falls back to lab heading_offset
     forward = np.array([t == "excite" for t in segment_type]) & np.array(
         [bool(segs) and ok and _segment_axes(segs[k].params) == ["x"] for k, ok in zip(j, seg_ok)])
     theta0, spread, n_theta, sign_resolved = estimate_heading_offset(v["vel_x"], v["vel_y"], v["yaw"], forward,
                                                                      cmds["cmd_sent_x"], opts.rate)
+    if n_theta >= 10:
+        theta0_source = "estimated"
+    else:
+        lab_offset = _finite_number(raw.flight.get("vicon") if isinstance(raw.flight, dict) else None,
+                                    "heading_offset")
+        if lab_offset is not None:
+            theta0, theta0_source = lab_offset, "lab"
+        else:
+            theta0_source = "default"
     # the rigid body's mount offset is a body-frame rotation: roll, pitch, yaw and the quaternion all change
     roll, pitch, yaw, qw, qx, qy, qz = apply_heading_offset(v["roll"], v["pitch"], v["yaw"], theta0)
     c, s = np.cos(yaw), np.sin(yaw)
@@ -132,8 +164,8 @@ def build_flight(raw: RawFlight, opts: BuildOptions = BuildOptions()) -> tuple[d
             "vel_z": v["vel_z"], **velh, "yaw_rate": v["yaw_rate"], "acc_x": v["acc_x"], "acc_y": v["acc_y"],
             "acc_z": v["acc_z"], "mocap_valid": v["mocap_valid"], **tel}
     table = {name: cols[name] for name, _ in COLUMNS}
-    quality = quality_report(raw, vt, table, (theta0, spread, n_theta, sign_resolved), delay, per_signal, fits, opts.rate,
-                             (t_start, t_end))
+    quality = quality_report(raw, vt, table, (theta0, spread, n_theta, sign_resolved, theta0_source), delay,
+                             per_signal, fits, opts.rate, (t_start, t_end))
     return table, quality
 
 
