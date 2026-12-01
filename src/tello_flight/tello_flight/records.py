@@ -31,9 +31,11 @@ def write_yaml(path: Path, data: dict) -> None:
 
 
 def session_record(*, session: str, backend: str, drone_info: dict, lab_file: str, lab_name: str,
-                   operator: str = "") -> dict:
+                   operator: str = "", lab_sha256: str = "", lab_data: dict | None = None) -> dict:
     return {"session": session, "created": now_iso(), "backend": backend, "operator": operator,
             "drone": {"serial": drone_info.get("serial", "unknown"), "sdk": drone_info.get("sdk", "unknown")},
-            "lab_file": lab_file, "lab_name": lab_name,
+            "lab_file": lab_file, "lab_name": lab_name, "lab_sha256": lab_sha256,
+            "lab": dict(lab_data) if lab_data else {},
+            "dds_profile": os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", ""),
             "ros_domain_id": os.environ.get("ROS_DOMAIN_ID", "0"),
             "rmw": os.environ.get("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp (default)")}

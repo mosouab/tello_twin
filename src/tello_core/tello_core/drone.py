@@ -230,6 +230,10 @@ class DroneCore:
     def _event(self, kind: str, detail: str) -> None:
         self._events.append((kind, detail))
 
+    def drain_events(self) -> list[tuple[str, str]]:
+        events, self._events = self._events, []
+        return events
+
     # ---------------------------------------------------------------- periodic
     def tick(self, t: float) -> TickOutput:
         actions: list[str] = []

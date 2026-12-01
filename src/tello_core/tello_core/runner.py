@@ -49,6 +49,8 @@ class RunnerConfig:
     mocap_min_rate: float = 90.0
     status_timeout: float = 0.5         # running: abort (status_lost) when the last /tello/status is older
     settle_timeout: float = 20.0        # settling: finalise anyway after this long
+    expected_backend: str | None = None
+    expected_lab_sha256: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("stale_pose", "ready_timeout", "mocap_max_age", "mocap_min_rate", "status_timeout",
@@ -105,8 +107,26 @@ class RunnerCore:
         self._abort_reason: str | None = None
         self._outcome: str | None = None        # decided when the plan finishes, reported at finalisation
         self._exec_events: list[str] = []
+        self._needs_info = (cfg.expected_backend is not None or cfg.expected_lab_sha256 is not None)
+        self._info_ok = not self._needs_info
+        self._provenance_mismatch = False
 
     # ---------------------------------------------------------------- inputs
+    def on_info(self, info: dict) -> bool:
+        """Verify /tello/info against expected backend and lab_sha256 (spec 17.6). Returns True if accepted."""
+        if not self._needs_info:
+            return True
+        bad_backend = (self.cfg.expected_backend is not None
+                       and info.get("backend") != self.cfg.expected_backend)
+        bad_lab = (self.cfg.expected_lab_sha256 is not None
+                   and info.get("lab_sha256") != self.cfg.expected_lab_sha256)
+        if bad_backend or bad_lab:
+            self._info_ok = False
+            self._provenance_mismatch = True
+            self.abort("provenance_mismatch")
+            return False
+        self._info_ok = True
+        return True
     def on_status(self, t: float, state: FS, hold: bool, recording: bool, battery: float,
                   mocap_age: float = math.inf, mocap_rate: float = 0.0) -> None:
         self._t_status = t
@@ -176,10 +196,12 @@ class RunnerCore:
             return out
         if self.phase == "waiting":
             if self._abort_reason is not None:
+                if self._provenance_mismatch:
+                    out.events.append("provenance_mismatch")
                 self._outcome = f"aborted:{self._abort_reason}"
                 self._finish(out)
                 return out
-            ready = (self.state == FS.LANDED and not self.hold
+            ready = (self._info_ok and self.state == FS.LANDED and not self.hold
                      and (self.recording or not self.cfg.require_recording)
                      and self.mocap_age <= self.cfg.mocap_max_age and self.mocap_rate >= self.cfg.mocap_min_rate)
             if not ready:
@@ -236,10 +258,11 @@ def flight_record(*, flight_id: str, session: str, started: str, plan_path: str,
         "plan": {"path": plan_path, "name": plan.name, "sha256": plan.source_sha256, "seed": seed,
                  "volume_shrink": plan.volume_shrink, "stick_max": list(plan.stick_max)},
         "backend": backend,
+        "lab": {"name": lab.name, "path": lab.source_path, "sha256": lab.sha256},
         "drone": {"serial": drone_info.get("serial", "unknown"), "sdk": drone_info.get("sdk", "unknown")},
         "battery": {"start": None if not runner or math.isnan(runner.battery_start) else runner.battery_start,
                     "end": None if not runner or math.isnan(runner.battery_end) else runner.battery_end},
-        "vicon": {"source": lab.mocap.source, "topic": lab.mocap.raw_topic, "type": lab.mocap.raw_type,
+        "vicon": {"source": lab.mocap.source, "topic": lab.mocap.effective_topic, "type": lab.mocap.effective_type,
                   "rigid_body": lab.mocap.rigid_body, "marker_layout": lab.mocap.marker_layout,
                   # the lab's Vicon settings, which the dataset builder reuses (spec 16.18)
                   "expected_rate": lab.mocap.expected_rate, "thr_pos": lab.mocap.thr_pos,

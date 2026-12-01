@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import time
 
 import yaml
 from geometry_msgs.msg import TwistStamped
@@ -21,6 +22,7 @@ from std_srvs.srv import SetBool, Trigger
 from tello_interfaces.msg import TelloEvent, TelloStatus, TelloTelemetry
 
 from tello_core.drone import DroneConfig, DroneCore
+from tello_core.flight_state import FlightState as FS
 from tello_core.lab import load_lab
 from tello_core.mocap import quat_of_yaw, yaw_of_quat
 from tello_core.sdk import TelemetrySample
@@ -43,6 +45,15 @@ class TelloNode(Node):
         self.backend_name = p("backend", "fake").value
         fake_opts = {"delay": p("fake_delay", 0.6).value, "battery_start": p("fake_battery_start", 100.0).value,
                      "start": list(p("fake_start", [0.0, 0.0, 0.0]).value), "seed": p("fake_seed", 0).value}
+        sdk_opts = {"tello_ip": p("sdk_tello_ip", "192.168.10.1").value,
+                    "cmd_port": int(p("sdk_cmd_port", 8889).value),
+                    "state_port": int(p("sdk_state_port", 8890).value),
+                    "local_ip": p("sdk_local_ip", "0.0.0.0").value,
+                    "local_cmd_port": int(p("sdk_local_cmd_port", 0).value),
+                    "state_bind_ip": p("sdk_state_bind_ip", "0.0.0.0").value,
+                    "connect_retries": int(p("sdk_connect_retries", 3).value),
+                    "connect_timeout": float(p("sdk_connect_timeout", 1.0).value),
+                    "cmd_timeout": float(p("sdk_cmd_timeout", 20.0).value)}
         update_rate = p("backend_update_rate", 200.0).value
         status_rate = p("status_rate", 10.0).value
         self.lab = load_lab(lab_file)
@@ -50,7 +61,8 @@ class TelloNode(Node):
         self.core = DroneCore(DroneConfig(safety=self.lab.safety, preflight=self.lab.preflight,
                                           stick_max=self.lab.control.stick_max,
                                           mocap_expected_rate=self.lab.mocap.expected_rate))
-        self.backend = make_backend(self.backend_name, self.mono, fake_opts)
+        opts = sdk_opts if self.backend_name == "sdk" else fake_opts
+        self.backend = make_backend(self.backend_name, self.mono, opts)
         self.backend.on_telemetry = self._on_telemetry
         self.backend.on_event = self._on_backend_event
         self.backend.on_truth = self._on_truth
@@ -73,8 +85,7 @@ class TelloNode(Node):
 
         self.backend.connect()
         self.core.on_connected(self.mono())
-        info = dict(self.backend.info(), lab=self.lab.name)
-        self.pub_info.publish(String(data=yaml.safe_dump(info, sort_keys=True)))
+        self.pub_info.publish(String(data=yaml.safe_dump(self.info_dict(), sort_keys=True)))
         cfg = self.backend.sim_config()
         if cfg is not None:
             self.create_publisher(String, "/sim/backend/config", LATCHED).publish(
@@ -119,29 +130,50 @@ class TelloNode(Node):
         m.twist.twist.angular.z = tr.yaw_rate
         self.pub_truth.publish(m)
 
+    def info_dict(self) -> dict:
+        return dict(self.backend.info(), backend=self.backend_name, lab=self.lab.name, lab_sha256=self.lab.sha256)
+
     # ---------------------------------------------------------------- services
-    def _backend(self, action: str) -> None:
+    def _flush_events(self) -> None:
+        for kind, detail in self.core.drain_events():
+            self._publish_event(kind, detail)
+
+    def _backend(self, action: str) -> tuple[bool, str]:
         try:
             getattr(self.backend, action)()
+            return True, ""
         except BackendError as e:
-            self._publish_event("backend_error", f"{action}: {e}")
+            err = str(e)
+            followups = self.core.on_backend_error(self.mono(), action, err)
+            self._flush_events()
+            for next_act in followups:
+                try:
+                    getattr(self.backend, next_act)()
+                except BackendError as e2:
+                    self._publish_event("backend_error", f"{next_act}: {e2}")
+            return False, err
 
     def _srv_takeoff(self, req, res):
         res.success, res.message = self.core.request_takeoff(self.mono())
         if res.success:
-            self._backend("takeoff")
+            ok, err = self._backend("takeoff")
+            if not ok:
+                res.success, res.message = False, f"backend error: {err}"
         return res
 
     def _srv_land(self, req, res):
         res.success, res.message = self.core.request_land(self.mono())
         if res.success:
-            self._backend("land")
+            ok, err = self._backend("land")
+            if not ok:
+                res.success, res.message = False, f"backend error: {err}"
         return res
 
     def _srv_emergency(self, req, res):
         self.core.emergency(self.mono())
-        self._backend("emergency")
-        res.success, res.message = True, "motors stopped"
+        ok, err = self._backend("emergency")
+        res.success = ok
+        res.message = "motors stopped" if ok else f"EMERGENCY set, backend error: {err}"
         return res
 
     def _srv_reset(self, req, res):
@@ -157,13 +189,15 @@ class TelloNode(Node):
     # ---------------------------------------------------------------- periodic
     def _tick(self) -> None:
         out = self.core.tick(self.mono())
-        msg = TwistStamped()
-        msg.header.stamp = self.get_clock().now().to_msg()      # taken just before sending
-        msg.header.frame_id = "tello"
-        self._backend_send(out.rc)
-        msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = out.sent.x, out.sent.y, out.sent.z
-        msg.twist.angular.z = out.sent.yaw
-        self.pub_cmd_sent.publish(msg)
+        if out.send_sticks:
+            stamp = self.get_clock().now().to_msg()             # taken just before sending
+            if self._backend_send(out.rc):
+                msg = TwistStamped()
+                msg.header.stamp = stamp
+                msg.header.frame_id = "tello"
+                msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = out.sent.x, out.sent.y, out.sent.z
+                msg.twist.angular.z = out.sent.yaw
+                self.pub_cmd_sent.publish(msg)
         for action in out.actions:
             self._backend(action)
         for kind, detail in out.events:
@@ -172,11 +206,24 @@ class TelloNode(Node):
         if out.status_changed:
             self._publish_status()
 
-    def _backend_send(self, rc) -> None:
+    def _backend_send(self, rc) -> bool:
         try:
             self.backend.send_sticks(rc)
+            return True
         except BackendError as e:
-            self._publish_event("backend_error", f"send_sticks: {e}")
+            self.core.on_backend_error(self.mono(), "send_sticks", str(e))
+            self._flush_events()
+            return False
+
+    def shutdown(self) -> None:
+        """Land before closing the backend if shutting down while airborne (Plan 2 carry-over)."""
+        if self.core.sm.state in (FS.TAKING_OFF, FS.FLYING, FS.LANDING):
+            try:
+                self.backend.land()
+                time.sleep(0.2)
+            except BackendError:
+                pass
+        self.backend.close()
 
     def _status_tick(self) -> None:
         infos = self.get_subscriptions_info_by_topic("/tello/cmd_sent")
@@ -210,7 +257,7 @@ class TelloNode(Node):
 
 
 def main() -> None:
-    run(TelloNode, cleanup=lambda node: node.backend.close())
+    run(TelloNode, cleanup=lambda node: node.shutdown())
 
 
 if __name__ == "__main__":

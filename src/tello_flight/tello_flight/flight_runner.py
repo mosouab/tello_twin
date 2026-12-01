@@ -60,7 +60,8 @@ class FlightRunner(Node):
         pre = self.lab.preflight
         self.core = RunnerCore(self.plan, self.lab.soft_box, self.lab.executor,
                                RunnerConfig(require_recording=pre.require_recording, mocap_max_age=pre.mocap_max_age,
-                                            mocap_min_rate=pre.mocap_min_rate_ratio * self.lab.mocap.expected_rate))
+                                            mocap_min_rate=pre.mocap_min_rate_ratio * self.lab.mocap.expected_rate,
+                                            expected_backend=self.backend, expected_lab_sha256=self.lab.sha256))
         self.soft_used = (self.lab.soft_box.shrink(self.plan.volume_shrink) if self.plan.volume_shrink > 0
                           else self.lab.soft_box)
         self.info: dict = {}
@@ -101,11 +102,18 @@ class FlightRunner(Node):
 
     def _on_info(self, m: String) -> None:
         self.info = yaml.safe_load(m.data) or {}
+        if not self.core.on_info(self.info):
+            self.get_logger().error(
+                f"provenance mismatch: session has backend={self.info.get('backend')!r} "
+                f"lab_sha256={self.info.get('lab_sha256')!r}, flight expected backend={self.backend!r} "
+                f"lab_sha256={self.lab.sha256!r}")
+            return
         session_file = self.flight_dir.parent / "session.yaml"
         if not session_file.exists():
             write_yaml(session_file, session_record(session=self.session, backend=self.backend,
                                                     drone_info=self.info, lab_file=self.lab.source_path,
-                                                    lab_name=self.lab.name, operator=self.operator))
+                                                    lab_name=self.lab.name, operator=self.operator,
+                                                    lab_sha256=self.lab.sha256, lab_data=self.lab.raw_data))
 
     def _srv_abort(self, req, res):
         self.core.abort("operator")

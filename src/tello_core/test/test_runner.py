@@ -377,3 +377,41 @@ def test_status_timeout_is_configurable():
     fly(rc)
     assert rc.tick(3.9).events == [] and rc.phase == "running"
     assert rc.tick(4.1).events == ["plan_aborted:status_lost"]
+
+
+def test_provenance_mismatch_refuses_flight_before_takeoff():
+    rc = core({"type": "hover", "duration": 1.0}, expected_backend="sdk", expected_lab_sha256="abc123")
+    status(rc, 0.0, FS.LANDED)
+    assert rc.tick(0.0).request is None and rc.phase == "waiting"       # waits for /tello/info
+    rc.on_info({"backend": "fake", "lab_sha256": "abc123"})
+    out = rc.tick(0.02)
+    assert out.finished and out.request is None and rc.result == "aborted:provenance_mismatch"
+    assert "provenance_mismatch" in out.events
+
+    rc2 = core({"type": "hover", "duration": 1.0}, expected_backend="sdk", expected_lab_sha256="abc123")
+    status(rc2, 0.0, FS.LANDED)
+    rc2.on_info({"backend": "sdk", "lab_sha256": "different"})
+    out2 = rc2.tick(0.02)
+    assert out2.finished and rc2.result == "aborted:provenance_mismatch"
+
+    rc3 = core({"type": "hover", "duration": 1.0}, expected_backend="sdk", expected_lab_sha256="abc123")
+    status(rc3, 0.0, FS.LANDED)
+    rc3.on_info({"backend": "sdk", "lab_sha256": "abc123"})
+    out3 = rc3.tick(0.02)
+    assert out3.request == "takeoff" and rc3.phase == "running"
+
+
+def test_flight_record_includes_lab_sha256_and_vrpn_effective_topic():
+    import yaml
+    data = yaml.safe_load((DATA / "lab_example.yaml").read_text())
+    data["mocap"]["source"] = "vrpn"
+    data["mocap"]["rigid_body"] = "tello2"
+    from tello_core.lab import parse_lab
+    lab = parse_lab(data, source_path="/lab.yaml", sha256="deadbeef")
+    rc = core({"type": "hover", "duration": 1.0})
+    rec = flight_record(flight_id="s_01_t", session="s", started="2026-12-01T10:00:00", plan_path="/p.yaml",
+                        plan=rc.executor.plan, backend="sdk", drone_info={}, lab=lab, soft_box=lab.soft_box,
+                        hard_box=lab.hard_box, notes="", software="abc123", runner=rc)
+    assert rec["lab"] == {"name": lab.name, "path": "/lab.yaml", "sha256": "deadbeef"}
+    assert rec["vicon"]["topic"] == "/vrpn_mocap/tello2/pose"
+    assert rec["vicon"]["type"] == "PoseStamped"
