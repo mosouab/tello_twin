@@ -1,0 +1,238 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <world name="arena">
+    <physics name="4ms" type="ignored">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin
+      filename="gz-sim-physics-system"
+      name="gz::sim::systems::Physics">
+    </plugin>
+    <plugin
+      filename="gz-sim-scene-broadcaster-system"
+      name="gz::sim::systems::SceneBroadcaster">
+    </plugin>
+    <plugin
+      filename="gz-sim-user-commands-system"
+      name="gz::sim::systems::UserCommands">
+    </plugin>
+
+    <scene>
+      <ambient>0.6 0.6 0.6 1</ambient>
+      <background>0.85 0.90 0.95 1</background>
+      <shadows>true</shadows>
+    </scene>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.85 0.85 0.85 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.3 0.2 -0.9</direction>
+    </light>
+
+    <!-- 6 x 6 m arena floor with 1 m checkerboard tiles -->
+    <model name="arena_floor">
+      <static>true</static>
+      <link name="floor_link">
+        <collision name="floor_collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>12 12</size>
+            </plane>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>0.9</mu>
+                <mu2>0.9</mu2>
+              </ode>
+            </friction>
+          </surface>
+        </collision>
+
+        <visual name="floor_base">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>6 6</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.82 0.82 0.80 1</ambient>
+            <diffuse>0.85 0.85 0.83 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+
+        <!-- Checkerboard dark tiles (18 alternating 1 x 1 m squares covering [-3, 3]^2) -->
+        <visual name="tile_0_0"><pose>-2.5 -2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_0_2"><pose>-2.5 -0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_0_4"><pose>-2.5  1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <visual name="tile_1_1"><pose>-1.5 -1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_1_3"><pose>-1.5  0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_1_5"><pose>-1.5  2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <visual name="tile_2_0"><pose>-0.5 -2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_2_2"><pose>-0.5 -0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_2_4"><pose>-0.5  1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <visual name="tile_3_1"><pose> 0.5 -1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_3_3"><pose> 0.5  0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_3_5"><pose> 0.5  2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <visual name="tile_4_0"><pose> 1.5 -2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_4_2"><pose> 1.5 -0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_4_4"><pose> 1.5  1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <visual name="tile_5_1"><pose> 2.5 -1.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_5_3"><pose> 2.5  0.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+        <visual name="tile_5_5"><pose> 2.5  2.5 0.0005 0 0 0</pose><geometry><box><size>1 1 0.001</size></box></geometry><material><ambient>0.58 0.60 0.62 1</ambient><diffuse>0.62 0.64 0.66 1</diffuse></material></visual>
+
+        <!-- Origin axes cues on the floor (+X red, +Y green) -->
+        <visual name="origin_x">
+          <pose>0.25 0 0.0015 0 0 0</pose>
+          <geometry><box><size>0.5 0.02 0.001</size></box></geometry>
+          <material><ambient>0.85 0.15 0.15 1</ambient><diffuse>0.9 0.2 0.2 1</diffuse></material>
+        </visual>
+        <visual name="origin_y">
+          <pose>0 0.25 0.0015 0 0 0</pose>
+          <geometry><box><size>0.02 0.5 0.001</size></box></geometry>
+          <material><ambient>0.15 0.80 0.20 1</ambient><diffuse>0.2 0.85 0.25 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Semi-transparent net walls at x = +/-3 m, y = +/-3 m, ceiling at z = 3 m -->
+    <model name="arena_walls">
+      <static>true</static>
+      <link name="walls_link">
+        <collision name="wall_pos_x_col">
+          <pose>3.01 0 1.5 0 0 0</pose>
+          <geometry><box><size>0.02 6.0 3.0</size></box></geometry>
+        </collision>
+        <visual name="wall_pos_x_vis">
+          <pose>3.01 0 1.5 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.02 6.0 3.0</size></box></geometry>
+          <material>
+            <ambient>0.35 0.45 0.55 0.14</ambient>
+            <diffuse>0.35 0.45 0.55 0.14</diffuse>
+          </material>
+        </visual>
+
+        <collision name="wall_neg_x_col">
+          <pose>-3.01 0 1.5 0 0 0</pose>
+          <geometry><box><size>0.02 6.0 3.0</size></box></geometry>
+        </collision>
+        <visual name="wall_neg_x_vis">
+          <pose>-3.01 0 1.5 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.02 6.0 3.0</size></box></geometry>
+          <material>
+            <ambient>0.35 0.45 0.55 0.14</ambient>
+            <diffuse>0.35 0.45 0.55 0.14</diffuse>
+          </material>
+        </visual>
+
+        <collision name="wall_pos_y_col">
+          <pose>0 3.01 1.5 0 0 0</pose>
+          <geometry><box><size>6.0 0.02 3.0</size></box></geometry>
+        </collision>
+        <visual name="wall_pos_y_vis">
+          <pose>0 3.01 1.5 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>6.0 0.02 3.0</size></box></geometry>
+          <material>
+            <ambient>0.35 0.45 0.55 0.14</ambient>
+            <diffuse>0.35 0.45 0.55 0.14</diffuse>
+          </material>
+        </visual>
+
+        <collision name="wall_neg_y_col">
+          <pose>0 -3.01 1.5 0 0 0</pose>
+          <geometry><box><size>6.0 0.02 3.0</size></box></geometry>
+        </collision>
+        <visual name="wall_neg_y_vis">
+          <pose>0 -3.01 1.5 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>6.0 0.02 3.0</size></box></geometry>
+          <material>
+            <ambient>0.35 0.45 0.55 0.14</ambient>
+            <diffuse>0.35 0.45 0.55 0.14</diffuse>
+          </material>
+        </visual>
+
+        <collision name="ceiling_col">
+          <pose>0 0 3.01 0 0 0</pose>
+          <geometry><box><size>6.0 6.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="ceiling_vis">
+          <pose>0 0 3.01 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>6.0 6.0 0.02</size></box></geometry>
+          <material>
+            <ambient>0.35 0.45 0.55 0.08</ambient>
+            <diffuse>0.35 0.45 0.55 0.08</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Visual-only soft flight volume: [-2, 2] x [-2, 2] x [0.5, 2.0] m -->
+    <model name="soft_box">
+      <static>true</static>
+      <link name="soft_box_link">
+        <visual name="soft_box_vis">
+          <pose>0 0 1.25 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>4.0 4.0 1.5</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.10 0.80 0.25 0.07</ambient>
+            <diffuse>0.10 0.80 0.25 0.07</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Visual-only hard flight volume: [-2.5, 2.5] x [-2.5, 2.5] x [0.2, 2.5] m -->
+    <model name="hard_box">
+      <static>true</static>
+      <link name="hard_box_link">
+        <visual name="hard_box_vis">
+          <pose>0 0 1.35 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0 5.0 2.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.90 0.20 0.10 0.05</ambient>
+            <diffuse>0.90 0.20 0.10 0.05</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Tello quadcopter spawned on the floor at the arena origin -->
+    <include>
+      <uri>model://tello</uri>
+      <pose>0 0 0.02 0 0 0</pose>
+    </include>
+  </world>
+</sdf>
