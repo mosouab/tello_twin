@@ -235,7 +235,7 @@ def test_arena_world_sdf() -> None:
 
     physics = world.find("physics")
     assert physics is not None
-    assert math.isclose(float(physics.findtext("max_step_size") or "0"), 0.004, abs_tol=1e-9)
+    assert math.isclose(float(physics.findtext("max_step_size") or "0"), 0.002, abs_tol=1e-9)
     assert math.isclose(float(physics.findtext("real_time_factor") or "0"), 1.0, abs_tol=1e-9)
 
     plugin_pairs = {

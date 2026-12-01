@@ -43,8 +43,11 @@ class ClockCheckNode(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _on_raw(self, msg) -> None:
+        now = self._now()
+        if now <= 0.0:
+            return
         header, _, _ = read_pose(msg)
-        self.check.add(self._now(), stamp_to_seconds(header.stamp))
+        self.check.add(now, stamp_to_seconds(header.stamp))
 
     def _print(self) -> None:
         r = self.check.report(self._now())
