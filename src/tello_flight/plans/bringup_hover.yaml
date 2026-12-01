@@ -1,0 +1,7 @@
+# Bring-up step 3.1 (spec 11.2): first flight at stick_max 0.2 — takeoff, hover, land.
+name: bringup_hover
+limits: {stick_max: [0.2, 0.2, 0.2, 0.2]}
+segments:
+  - {type: takeoff}
+  - {type: hover, duration: 5.0}
+  - {type: land}

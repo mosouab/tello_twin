@@ -1,0 +1,8 @@
+# Bring-up step 3.3 (spec 11.2): sync manoeuvre alone at stick_max 0.2.
+name: bringup_sync
+limits: {stick_max: [0.2, 0.2, 0.2, 0.2]}
+segments:
+  - {type: takeoff}
+  - {type: goto, target: [0.0, 0.0, 1.0], yaw: 0.0}
+  - {type: sync, yaw_amp: 0.2, z_amp: 0.2}
+  - {type: land}

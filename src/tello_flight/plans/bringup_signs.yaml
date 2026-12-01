@@ -1,0 +1,15 @@
+# Bring-up step 3.2 (spec 11.2): sign check with +-0.1 on each axis in turn, stick_max 0.2.
+name: bringup_signs
+limits: {stick_max: [0.2, 0.2, 0.2, 0.2]}
+segments:
+  - {type: takeoff}
+  - {type: goto, target: [0.0, 0.0, 1.0], yaw: 0.0}
+  - {type: excite, axes: [x], signal: doublet, amplitude: 0.1, half_period: 0.8}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [y], signal: doublet, amplitude: 0.1, half_period: 0.8}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [z], signal: doublet, amplitude: 0.1, half_period: 0.8}
+  - {type: hover, duration: 1.5}
+  - {type: excite, axes: [yaw], signal: doublet, amplitude: 0.1, half_period: 0.8}
+  - {type: hover, duration: 1.5}
+  - {type: land}

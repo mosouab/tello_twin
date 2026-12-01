@@ -20,5 +20,6 @@ setup(
     entry_points={"console_scripts": [
         "tello_node = tello_driver.tello_node:main",
         "fake_tello_udp = tello_driver.fake_tello_udp:main",
+        "tello_bench = tello_driver.bench:main",
     ]},
 )
