@@ -39,8 +39,8 @@ from .records import now_iso, session_record, software_version, write_yaml
 
 
 class FlightRunner(Node):
-    def __init__(self) -> None:
-        super().__init__("flight_runner")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("flight_runner", **kwargs)
         p = self.declare_parameter
         self.plan_file = p("plan_file", "").value
         self.lab = load_lab(p("lab_file", "").value)
@@ -68,7 +68,8 @@ class FlightRunner(Node):
         self.started = now_iso()
         self.done = False
         self.settling_logged = False
-        self.t_node_start = self.get_clock().now().nanoseconds     # ROS clock; also flight.yaml's start_stamp
+        now_ns = self.get_clock().now().nanoseconds
+        self.t_node_start: int | None = now_ns if now_ns > 0 else None   # ROS clock; also flight.yaml's start_stamp
 
         self.pub_cmd = self.create_publisher(TwistStamped, "/tello/cmd", 10)
         self.pub_seg = self.create_publisher(FlightSegment, "/tello/flight/segment", LATCHED)
@@ -85,11 +86,24 @@ class FlightRunner(Node):
         self.get_logger().info(f"flight {self.flight_id}: plan '{self.plan.name}' ({len(self.plan.segments)} segments)")
 
     # ---------------------------------------------------------------- inputs
+    def _ensure_start_stamp(self) -> int | None:
+        if self.t_node_start is None:
+            ns = self.get_clock().now().nanoseconds
+            if ns > 0:
+                self.t_node_start = ns
+                if not self.done:
+                    self._write_flight()
+        return self.t_node_start
+
     def _on_status(self, m: TelloStatus) -> None:
+        if self._ensure_start_stamp() is None:
+            return
         self.core.on_status(self.mono(), FlightState(m.state), m.hold, m.recording, m.battery, m.mocap_age,
                             m.mocap_rate)
 
     def _on_odom(self, m: Odometry) -> None:
+        if self._ensure_start_stamp() is None:
+            return
         pp, q, v = m.pose.pose.position, m.pose.pose.orientation, m.twist.twist.linear
         self.core.on_pose(self.mono(), (pp.x, pp.y, pp.z), yaw_of_quat((q.x, q.y, q.z, q.w)), (v.x, v.y, v.z),
                           m.twist.twist.angular.z)
@@ -97,8 +111,20 @@ class FlightRunner(Node):
     def _on_event(self, m: TelloEvent) -> None:
         # The latched topic replays events of earlier flights: count only events stamped after this node started.
         # Events this node published come back too; the core counted them when it emitted them.
-        if Time.from_msg(m.header.stamp).nanoseconds >= self.t_node_start:
+        start = self._ensure_start_stamp()
+        if start is not None and Time.from_msg(m.header.stamp).nanoseconds >= start:
             self.core.on_event(m.type, own=m.detail == self.flight_id)
+
+    def _finalize_pre_clock(self) -> None:
+        out = self.core.tick(0.0)
+        for e in out.events:
+            ev = TelloEvent(type=e, detail=self.flight_id)
+            ev.header.stamp = self.get_clock().now().to_msg()
+            self.pub_events.publish(ev)
+        if out.finished:
+            self.done = True
+            self._write_flight(ended=now_iso())
+            self.get_logger().info(f"flight {self.flight_id} finished: {self.core.result}")
 
     def _on_info(self, m: String) -> None:
         self.info = yaml.safe_load(m.data) or {}
@@ -107,6 +133,8 @@ class FlightRunner(Node):
                 f"provenance mismatch: session has backend={self.info.get('backend')!r} "
                 f"lab_sha256={self.info.get('lab_sha256')!r}, flight expected backend={self.backend!r} "
                 f"lab_sha256={self.lab.sha256!r}")
+            if self.t_node_start is None and not self.done:
+                self._finalize_pre_clock()
             return
         session_file = self.flight_dir.parent / "session.yaml"
         if not session_file.exists():
@@ -117,6 +145,8 @@ class FlightRunner(Node):
 
     def _srv_abort(self, req, res):
         self.core.abort("operator")
+        if self.t_node_start is None and not self.done:
+            self._finalize_pre_clock()
         res.success, res.message = True, "plan aborted"
         return res
 
@@ -143,6 +173,8 @@ class FlightRunner(Node):
 
     def _tick(self) -> None:
         if self.done:
+            return
+        if self._ensure_start_stamp() is None:
             return
         out = self.core.tick(self.mono())
         if out.request:
@@ -173,11 +205,12 @@ class FlightRunner(Node):
             self.get_logger().info(f"flight {self.flight_id} finished: {self.core.result}")
 
     def _write_flight(self, ended: str | None = None) -> None:
+        start_stamp = None if self.t_node_start is None else self.t_node_start * 1e-9
         rec = flight_record(flight_id=self.flight_id, session=self.session, started=self.started,
                             plan_path=self.plan_file, plan=self.plan, backend=self.backend, drone_info=self.info,
                             lab=self.lab, soft_box=self.soft_used, hard_box=self.lab.hard_box, notes=self.notes,
                             software=self.software, runner=self.core, ended=ended,
-                            start_stamp=self.t_node_start * 1e-9, seed=self.seed)
+                            start_stamp=start_stamp, seed=self.seed)
         write_yaml(self.flight_dir / "flight.yaml", rec)
 
 
