@@ -197,6 +197,11 @@ def test_flight_record_fields():
                         runner=rc)
     assert rec["result"] == "running" and rec["drone"]["serial"] == "FAKE0001"
     assert rec["vicon"]["topic"] == "/vicon/tello/pose" and rec["volume"]["hard_box"][1] == 2.5
+    m = lab.mocap                                   # the builder reads these back (spec 16.18)
+    assert {k: rec["vicon"][k] for k in ("expected_rate", "thr_pos", "thr_yaw", "z_floor", "heading_offset")} == {
+        "expected_rate": m.expected_rate, "thr_pos": m.thr_pos, "thr_yaw": m.thr_yaw, "z_floor": m.z_floor,
+        "heading_offset": m.heading_offset}
+    assert rec["vicon"]["expected_rate"] == 100.0 and rec["vicon"]["thr_pos"] == 0.3
     assert rec["safety_event_count"] == 3 and rec["events"]["segment_truncated"] == 1
     assert rec["battery"] == {"start": None, "end": None} and rec["software"] == "abc123"
 

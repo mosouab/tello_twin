@@ -56,10 +56,18 @@ class MocapTracker:
     Thresholds grow by (3 + n_hold) / 3 while samples keep being rejected (after Švrčina), so a long glitch
     cannot lock the tracker out. Velocity: finite difference on source stamps, first-order low-pass (tau).
 
+    Frozen source: a sample whose raw position and raw quaternion (before the heading rotation) are exactly
+    equal to the last accepted sample's is rejected in every mode, whatever its stamp. A real Vicon pose always
+    carries some noise, so an identical one is a source republishing its last frame: it is not data, and it
+    must never refresh the caller's Vicon age (the Vicon-loss failsafe has to fire). This check comes before
+    the stamp tracking, so such samples never count toward the arrival-mode switch below.
+
     Unusable stamps: after STAMP_BAD_LIMIT consecutive samples whose stamp is zero, non-finite or not newer than
     the last accepted one, the tracker differences the ARRIVAL times instead, when the caller passes them, so a
     Vicon source with unusable stamps can still be flown. It returns to the stamps after STAMP_GOOD_LIMIT
-    consecutive good ones. `stamps_usable` tells which is in use. Stamps themselves are never modified."""
+    consecutive good ones. `stamps_usable` tells which is in use. Only finite positive stamps are remembered as
+    the last accepted stamp, so a bad stamp accepted in arrival mode cannot hold back that return. Stamps
+    themselves are never modified."""
 
     STAMP_BAD_LIMIT = 5
     STAMP_GOOD_LIMIT = 10
@@ -72,8 +80,9 @@ class MocapTracker:
         self.stamps_usable = True
         self._n_hold = 0
         self._bad = self._good = 0
-        self._t = None                          # stamp of the last accepted sample
+        self._t = None                          # stamp of the last accepted sample (finite positive ones only)
         self._ta = None                         # arrival of the last accepted sample (None if not given)
+        self._raw = None                        # raw (p, q) of the last accepted sample, for the frozen check
         self._p = None
         self._yaw = None
         self._v = (0.0, 0.0, 0.0)
@@ -96,6 +105,10 @@ class MocapTracker:
     def update(self, t: float, p, q, arrival: float | None = None) -> TrackOutput | None:
         """One raw sample: `t` is its source stamp, `arrival` (optional) its arrival time on the caller's clock."""
         self.received += 1
+        raw = (tuple(float(v) for v in p), tuple(float(v) for v in q))
+        if raw == self._raw:                    # a frozen source: rejected before the stamp tracking
+            self._reject()
+            return None
         good_stamp = self._track_stamps(t, arrival)
         tb, last = (t, self._t) if self.stamps_usable else (arrival, self._ta)
         if (self.stamps_usable and not good_stamp) or tb is None or \
@@ -124,7 +137,9 @@ class MocapTracker:
                 a = dt / (self.tau + dt)
                 self._v = tuple(self._v[i] + a * (v_raw[i] - self._v[i]) for i in range(3))
                 self._r = self._r + a * (r_raw - self._r)
-        self._t, self._ta, self._p, self._yaw, self._n_hold = t, arrival, p, yaw, 0
+        if math.isfinite(t) and t > 0.0:
+            self._t = t
+        self._ta, self._raw, self._p, self._yaw, self._n_hold = arrival, raw, p, yaw, 0
         self.accepted += 1
         return TrackOutput(p, q, yaw, self._v, self._r)
 

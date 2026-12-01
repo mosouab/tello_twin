@@ -37,8 +37,8 @@ def test_clock_offset_does_not_change_velocity():
 
 def test_jump_rejected_then_threshold_grows():
     tr = MocapTracker(thr_pos=0.3)
-    for k in range(10):
-        assert tr.update(1.0 + k * 0.01, (0.0, 0.0, 1.0), quat_of_yaw(0.0)) is not None
+    for k in range(10):                    # 0.1 mm/frame: a pose repeated exactly would be a frozen source
+        assert tr.update(1.0 + k * 0.01, (1e-4 * k, 0.0, 1.0), quat_of_yaw(0.0)) is not None
     results = [tr.update(1.1 + k * 0.01, (0.55, 0.0, 1.0), quat_of_yaw(0.0)) for k in range(4)]
     # thresholds 0.3, 0.4, 0.5 reject the 0.55 m jump; 0.6 accepts it
     assert [r is None for r in results] == [True, True, True, False]
@@ -49,7 +49,8 @@ def test_jump_rejected_then_threshold_grows():
     ((math.nan, 0.0, 1.0), quat_of_yaw(0.0), 0.2),
     ((0.0, 0.0, 1.0), (0.0, 0.0, math.inf, 1.0), 0.2),
     ((0.0, 0.0, -0.5), quat_of_yaw(0.0), 0.2),          # below z_floor
-    ((0.0, 0.0, 1.0), quat_of_yaw(0.0), 0.05),          # not newer than the last sample
+    ((0.01, 0.0, 1.0), quat_of_yaw(0.0), 0.05),         # not newer than the last sample
+    ((0.0, 0.0, 1.0), quat_of_yaw(0.0), 0.2),           # the last accepted pose again: a frozen source
     ((0.0, 0.0, 1.0), quat_of_yaw(1.0), 0.2),           # yaw jump 1.0 rad > 0.5
 ])
 def test_invalid_samples_are_rejected(p, q, t):
@@ -149,3 +150,59 @@ def test_simulator_reports_its_drift_reference():
     s = sim.process(50.0, (0.0, 0.0, 1.0), 0.0)
     sim.process(50.01, (0.0, 0.0, 1.0), 0.0)
     assert sim.t0 == 50.0 and s.stamp == pytest.approx(50.0 + 0.35)
+
+
+def hover_stream(tr, n=50, t0=1000.0, a0=5000.0, stamps=True):
+    """n samples of a drone hovering at 1 m with a little noise; returns the last (stamp, p, q, arrival)."""
+    q = quat_of_yaw(0.0)
+    for i in range(n):
+        t, p, a = (t0 + 0.01 * i if stamps else 0.0), (0.001 * (i % 3), 0.0, 1.0), a0 + 0.01 * i
+        assert tr.update(t, p, q, arrival=a) is not None or i < MocapTracker.STAMP_BAD_LIMIT
+    return t, p, q, a
+
+
+def test_frozen_source_republishing_its_last_frame_is_rejected():
+    # a lab node that keeps republishing its last message: same stamp, same pose, fresh arrivals
+    tr = MocapTracker()
+    t, p, q, a = hover_stream(tr)
+    rejected = tr.rejected
+    outs = [tr.update(t, p, q, arrival=a + 0.01 * k) for k in range(1, 51)]
+    assert outs == [None] * 50 and tr.rejected == rejected + 50
+    assert tr.stamps_usable                               # a frozen frame does not count toward arrival mode
+
+
+def test_frozen_pose_with_zero_stamps_is_rejected_after_the_first():
+    tr = MocapTracker()
+    _, _, q, a = hover_stream(tr, n=20, stamps=False)     # arrival mode
+    assert not tr.stamps_usable
+    p = (0.005, 0.002, 1.0)
+    outs = [tr.update(0.0, p, q, arrival=a + 0.01 * k) for k in range(1, 51)]
+    assert outs[0] is not None and outs[1:] == [None] * 49
+
+
+def test_frozen_pose_with_increasing_stamps_is_rejected_after_the_first():
+    tr = MocapTracker()
+    t, _, q, a = hover_stream(tr)
+    p = (0.002, 0.0005, 1.0)
+    outs = [tr.update(t + 0.01 * k, p, q, arrival=a + 0.01 * k) for k in range(1, 51)]
+    assert outs[0] is not None and outs[1:] == [None] * 49
+    assert tr.stamps_usable
+
+
+def test_a_nan_stamp_accepted_in_arrival_mode_does_not_block_the_stamps():
+    tr = MocapTracker()
+    _, _, q, a = hover_stream(tr, n=20, stamps=False)     # arrival mode
+    assert tr.update(math.nan, (0.0025, 0.0, 1.0), q, arrival=a + 0.01) is not None
+    for k in range(2, 2 + MocapTracker.STAMP_GOOD_LIMIT):  # then exactly enough good stamps to switch back
+        tr.update(2000.0 + 0.01 * k, (0.001 * (k % 3), 0.0, 1.0), q, arrival=a + 0.01 * k)
+    assert tr.stamps_usable
+
+
+@pytest.mark.parametrize("z", [0.0, 1.0])                 # still on the ground, hovering
+def test_noisy_poses_are_never_taken_for_a_frozen_source(z):
+    sim = MocapSimulator(MocapSimParams(drop_prob=0.0, seed=3))      # mocap_sim's default noise
+    tr = MocapTracker()
+    for k in range(3000):
+        s = sim.process(k * 0.01, (0.0, 0.0, z), 0.0)
+        tr.update(s.stamp, s.p, s.q, arrival=s.release)
+    assert tr.rejected == 0 and tr.accepted == 3000
