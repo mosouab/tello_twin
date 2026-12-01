@@ -1,19 +1,26 @@
-"""Drone backends behind tello_node (`fake` and `sdk`; `sim` comes in Plan 5)."""
+"""Drone backends behind tello_node (`fake`, `sdk` and `sim`)."""
 from __future__ import annotations
 
 from typing import Callable
 
 from tello_core.fake import FakeParams
+from tello_core.sim import SimParams
 
 from .base import Backend, BackendError
 from .fake import FakeBackend, FakeBackendParams
 from .sdk import SdkBackend, SdkBackendParams
+from .sim import SimBackend
 
 __all__ = ["Backend", "BackendError", "FakeBackend", "FakeBackendParams",
-           "SdkBackend", "SdkBackendParams", "make_backend"]
+           "SdkBackend", "SdkBackendParams", "SimBackend", "make_backend"]
 
 
-def make_backend(name: str, clock: Callable[[], float], options: dict | None = None) -> Backend:
+def make_backend(
+    name: str,
+    clock: Callable[[], float],
+    options: dict | None = None,
+    node=None,
+) -> Backend:
     options = options or {}
     if name == "fake":
         dyn = FakeParams(delay=float(options.get("delay", FakeParams().delay)),
@@ -36,5 +43,15 @@ def make_backend(name: str, clock: Callable[[], float], options: dict | None = N
         )
         return SdkBackend(clock, prm)
     if name == "sim":
-        raise BackendError("backend 'sim' (Gazebo Harmonic) is not implemented yet: Plan 5")
+        if node is None:
+            raise BackendError("backend 'sim' requires a ROS node")
+        defaults = SimParams()
+        stick_scale = tuple(float(v) for v in options.get("stick_scale", defaults.stick_scale))
+        prm = SimParams(
+            cmd_delay=float(options.get("cmd_delay", defaults.cmd_delay)),
+            stick_scale=stick_scale,
+            battery_start=float(options.get("battery_start", defaults.battery_start)),
+            seed=int(options.get("seed", defaults.seed)),
+        )
+        return SimBackend(node, clock, prm)
     raise BackendError(f"unknown backend '{name}' (expected fake, sdk or sim)")

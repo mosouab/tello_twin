@@ -43,6 +43,8 @@ def record_topics(topics_file: str, lab: LabConfig, backend: str) -> list[str]:
     topics = list(data["common"]) + [lab.mocap.effective_topic]
     if backend in SIMULATED:
         topics += list(data["simulated"])
+    if backend == "sim":
+        topics += list(data.get("sim_only", []))
     return list(dict.fromkeys(topics))
 
 

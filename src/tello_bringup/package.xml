@@ -14,6 +14,9 @@
   <exec_depend>tello_driver</exec_depend>
   <exec_depend>tello_mocap</exec_depend>
   <exec_depend>tello_flight</exec_depend>
+  <exec_depend>tello_sim</exec_depend>
+  <exec_depend>ros_gz_sim</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
   <exec_depend>vrpn_mocap</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <test_depend>python3-pytest</test_depend>

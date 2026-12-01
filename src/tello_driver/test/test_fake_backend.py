@@ -66,7 +66,7 @@ def test_make_backend():
     assert be.info()["serial"] == "FAKE0001"
     sdk = make_backend("sdk", ManualClock(), {"tello_ip": "127.0.0.1", "cmd_port": 9999})
     assert sdk.name == "sdk" and sdk.prm.cmd_port == 9999
-    with pytest.raises(BackendError, match="Plan 5"):
+    with pytest.raises(BackendError, match="node"):
         make_backend("sim", ManualClock())
     with pytest.raises(BackendError, match="unknown backend"):
         make_backend("gazebo", ManualClock())

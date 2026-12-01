@@ -1,5 +1,5 @@
 # Topics recorded by flight.launch.py (spec section 8). The lab's raw Vicon topic (lab.yaml mocap.raw_topic) is
-# always added; the "simulated" topics are added for the fake and sim backends.
+# always added; the "simulated" topics are added for the fake and sim backends; "sim_only" is added for sim.
 common:
   - /tello/cmd
   - /tello/cmd_sent
@@ -17,3 +17,5 @@ simulated:
   - /sim/truth/odom
   - /sim/backend/config
   - /sim/mocap_sim/config
+sim_only:
+  - /clock

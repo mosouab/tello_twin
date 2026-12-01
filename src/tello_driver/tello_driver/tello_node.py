@@ -3,8 +3,9 @@
 Every decision is taken by tello_core.drone.DroneCore. This node feeds it ARRIVAL times on the monotonic clock
 (sim time with use_sim_time) and executes what its tick returns. Message stamps come from the ROS clock.
 
-Parameters: lab_file (path to lab.yaml), backend (fake), fake_delay, fake_battery_start, fake_start,
-fake_seed, backend_update_rate (Hz), status_rate (Hz).
+Parameters: lab_file (path to lab.yaml), backend (fake, sdk or sim), fake_delay, fake_battery_start,
+fake_start, fake_seed, sim_cmd_delay, sim_stick_scale, sim_battery_start, sim_seed, backend_update_rate (Hz),
+status_rate (Hz).
 """
 from __future__ import annotations
 
@@ -54,15 +55,25 @@ class TelloNode(Node):
                     "connect_retries": int(p("sdk_connect_retries", 3).value),
                     "connect_timeout": float(p("sdk_connect_timeout", 1.0).value),
                     "cmd_timeout": float(p("sdk_cmd_timeout", 20.0).value)}
+        sim_opts = {"cmd_delay": float(p("sim_cmd_delay", 0.6).value),
+                    "stick_scale": list(p("sim_stick_scale", [1.0, 1.0, 1.0, 1.5]).value),
+                    "battery_start": float(p("sim_battery_start", 100.0).value),
+                    "seed": int(p("sim_seed", 0).value)}
         update_rate = p("backend_update_rate", 200.0).value
         status_rate = p("status_rate", 10.0).value
         self.lab = load_lab(lab_file)
+        self._use_sim_time = bool(self.get_parameter("use_sim_time").value)
         self.mono = monotonic_clock(self)
         self.core = DroneCore(DroneConfig(safety=self.lab.safety, preflight=self.lab.preflight,
                                           stick_max=self.lab.control.stick_max,
                                           mocap_expected_rate=self.lab.mocap.expected_rate))
-        opts = sdk_opts if self.backend_name == "sdk" else fake_opts
-        self.backend = make_backend(self.backend_name, self.mono, opts)
+        if self.backend_name == "sdk":
+            opts = sdk_opts
+        elif self.backend_name == "sim":
+            opts = sim_opts
+        else:
+            opts = fake_opts
+        self.backend = make_backend(self.backend_name, self.mono, opts, node=self)
         self.backend.on_telemetry = self._on_telemetry
         self.backend.on_event = self._on_backend_event
         self.backend.on_truth = self._on_truth
@@ -97,15 +108,24 @@ class TelloNode(Node):
         self.get_logger().info(f"tello_node ready: backend {self.backend_name}, lab '{self.lab.name}'")
 
     # ---------------------------------------------------------------- inputs
+    def _clock_ready(self) -> bool:
+        return (not self._use_sim_time) or self.mono() > 0.0
+
     def _on_cmd(self, m: TwistStamped) -> None:
+        if not self._clock_ready():
+            return
         tw = m.twist
         self.core.on_cmd(self.mono(), Sticks(tw.linear.x, tw.linear.y, tw.linear.z, tw.angular.z))
 
     def _on_odom(self, m: Odometry) -> None:
+        if not self._clock_ready():
+            return
         pp, q, v = m.pose.pose.position, m.pose.pose.orientation, m.twist.twist.linear
         self.core.on_pose(self.mono(), (pp.x, pp.y, pp.z), yaw_of_quat((q.x, q.y, q.z, q.w)), (v.x, v.y, v.z))
 
     def _on_telemetry(self, s: TelemetrySample) -> None:
+        if not self._clock_ready():
+            return
         self.core.on_telemetry(self.mono(), s)
         m = TelloTelemetry()
         m.header.stamp = self.get_clock().now().to_msg()
@@ -188,6 +208,8 @@ class TelloNode(Node):
 
     # ---------------------------------------------------------------- periodic
     def _tick(self) -> None:
+        if not self._clock_ready():
+            return
         out = self.core.tick(self.mono())
         if out.send_sticks:
             stamp = self.get_clock().now().to_msg()             # taken just before sending

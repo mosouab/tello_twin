@@ -15,6 +15,7 @@ LAB = load_lab(HERE / "data" / "lab_test.yaml")
 
 def test_session_dir_layout(tmp_path):
     assert session_dir(str(tmp_path), "fake", "2026-11-21_a") == tmp_path.resolve() / "fake" / "raw" / "2026-11-21_a"
+    assert session_dir(str(tmp_path), "sim", "s").parts[-3] == "sim"
     assert session_dir(str(tmp_path), "sdk", "s").parts[-3] == "real"
     with pytest.raises(ValueError):
         session_dir(str(tmp_path), "gazebo", "s")
@@ -33,8 +34,13 @@ def test_flight_ids_increment(tmp_path):
 def test_record_topics():
     real = record_topics(str(PKG / "config" / "record_topics.yaml"), LAB, "sdk")
     fake = record_topics(str(PKG / "config" / "record_topics.yaml"), LAB, "fake")
+    sim = record_topics(str(PKG / "config" / "record_topics.yaml"), LAB, "sim")
     assert "/tello/cmd_sent" in real and "/vicon/tello/pose" in real and "/sim/truth/odom" not in real
+    assert "/clock" not in real
     assert "/sim/mocap_sim/config" in fake and len(fake) == len(set(fake))
+    assert "/clock" not in fake
+    assert "/sim/mocap_sim/config" in sim and "/sim/truth/odom" in sim and "/clock" in sim
+    assert len(sim) == len(set(sim))
 
 
 def test_check_plan_uses_lab_limits():

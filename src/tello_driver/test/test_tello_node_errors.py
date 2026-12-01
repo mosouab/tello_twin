@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import pytest
 import rclpy
 import yaml
+from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
 from std_srvs.srv import Trigger
 
 from tello_core.flight_state import FlightState as FS
@@ -60,7 +62,7 @@ class FaultyBackend(Backend):
 @pytest.fixture
 def node_with_faulty_backend(monkeypatch):
     backend = FaultyBackend()
-    monkeypatch.setattr("tello_driver.tello_node.make_backend", lambda name, mono, opts: backend)
+    monkeypatch.setattr("tello_driver.tello_node.make_backend", lambda name, mono, opts, node=None: backend)
     rclpy.init()
     node = TelloNode.__new__(TelloNode)
     # Use a parameter override so TelloNode loads LAB without launch
@@ -134,3 +136,44 @@ def test_info_contains_lab_sha256(node_with_faulty_backend):
     node, _, _, _ = node_with_faulty_backend
     info = node.info_dict()
     assert info["lab_sha256"] == node.lab.sha256 and info["backend"] == "fake"
+
+
+def test_sim_time_clock_ready_gates_zero_clock(node_with_faulty_backend):
+    node, _, cmds, events = node_with_faulty_backend
+    sim_t = [0.0]
+    node._use_sim_time = True
+    node.mono = lambda: sim_t[0]
+
+    cmd_msg = TwistStamped()
+    cmd_msg.twist.linear.x = 0.2
+    odom_msg = Odometry()
+    odom_msg.pose.pose.orientation.w = 1.0
+    tel_sample = TelemetrySample(battery=80.0, height=0.0)
+
+    # At t == 0.0 under use_sim_time, _clock_ready() is False and all inputs/ticks are ignored.
+    assert not node._clock_ready()
+    node._on_cmd(cmd_msg)
+    node._on_odom(odom_msg)
+    node._on_telemetry(tel_sample)
+    node._tick()
+    assert node.core.sm.state == FS.DISCONNECTED
+    assert node.core._t_tel is None
+    assert node.core._t_pose is None
+    assert node.core._t_cmd is None
+    assert node._status is None
+    assert cmds == []
+
+    # Once /clock advances (> 0.0), inputs and ticks proceed cleanly with no spurious link_lost.
+    sim_t[0] = 5.0
+    assert node._clock_ready()
+    node._on_telemetry(tel_sample)
+    node._on_odom(odom_msg)
+    node._on_cmd(cmd_msg)
+    node._tick()
+    assert node.core.sm.state == FS.LANDED
+    assert node.core._t_tel == 5.0
+    assert node.core._t_pose == 5.0
+    assert node.core._t_cmd == 5.0
+    assert node._status is not None
+    assert len(cmds) == 1
+    assert not any(k == "link_lost" for k, _ in events)
