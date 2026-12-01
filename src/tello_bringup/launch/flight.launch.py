@@ -21,7 +21,8 @@ from launch.events import Shutdown as ShutdownEvent
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from tello_bringup.layout import SIMULATED, check_plan, default_session, next_flight_id, record_topics, session_dir
+from tello_bringup.layout import (SIMULATED, check_plan, default_session, next_flight_id, parse_start_xy,
+                                  record_topics, session_dir)
 from tello_core.lab import load_lab
 from tello_core.plan import load_plan, with_seed
 
@@ -36,7 +37,8 @@ def setup(context):
     seed = arg("seed").strip()
     if seed:
         plan = with_seed(plan, int(seed))
-    report = check_plan(plan, lab)
+    start = parse_start_xy(arg("start_xy"))
+    report = check_plan(plan, lab, start=start)
     if not report.ok:
         problems = "\n  - ".join(report.problems)
         return [LogInfo(msg=f"dry run failed for '{plan.name}', nothing started:\n  - {problems}"),
@@ -72,6 +74,8 @@ def generate_launch_description():
         DeclareLaunchArgument("session", default_value=default_session()),
         DeclareLaunchArgument("notes", default_value=""),
         DeclareLaunchArgument("seed", default_value="", description="flight-level seed (integer), empty: none"),
+        DeclareLaunchArgument("start_xy", default_value="",
+                              description="measured start 'x,y' in m for dry run, empty: soft-box centre"),
         DeclareLaunchArgument("operator", default_value="", description="written to session.yaml"),
         DeclareLaunchArgument("backend", default_value="fake"),
         DeclareLaunchArgument("lab_file", default_value=os.path.join(share, "config", "lab.yaml")),

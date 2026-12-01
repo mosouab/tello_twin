@@ -35,9 +35,9 @@ class ClockCheckNode(Node):
         m = self.lab.mocap
         self.check = ClockCheck(m.expected_rate, window=self.window)
         self.started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-        self.create_subscription(TYPES[m.raw_type], m.raw_topic, self._on_raw, qos_profile_sensor_data)
+        self.create_subscription(TYPES[m.effective_type], m.effective_topic, self._on_raw, qos_profile_sensor_data)
         self.create_timer(float(p("print_period", 2.0).value), self._print)
-        self.get_logger().info(f"clock_check: {m.raw_type} on {m.raw_topic}, window {self.window:.0f} s")
+        self.get_logger().info(f"clock_check: {m.effective_type} on {m.effective_topic}, window {self.window:.0f} s")
 
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
@@ -48,12 +48,12 @@ class ClockCheckNode(Node):
 
     def _print(self) -> None:
         r = self.check.report(self._now())
-        self.get_logger().info(r.line() if r is not None else f"waiting for {self.lab.mocap.raw_topic}")
+        self.get_logger().info(r.line() if r is not None else f"waiting for {self.lab.mocap.effective_topic}")
 
     def record(self) -> dict:
         m = self.lab.mocap
         r = self.check.report(self._now())
-        return {"topic": m.raw_topic, "type": m.raw_type, "source": m.source, "rigid_body": m.rigid_body,
+        return {"topic": m.effective_topic, "type": m.effective_type, "source": m.source, "rigid_body": m.rigid_body,
                 "window_s": self.window, "started": self.started,
                 "ended": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                 "report": None if r is None else r.as_dict()}

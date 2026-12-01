@@ -23,10 +23,12 @@ preflight:
   mocap_min_rate_ratio: 0.9
   require_recording: true
 mocap:
-  source: lab_node                  # lab_node (ROS topic from the Vicon computer) or vrpn (fallback, Plan 4)
+  source: lab_node                  # lab_node (ROS topic from the Vicon computer) or vrpn (fallback, spec 6.1)
   raw_topic: /vicon/tello/pose      # the lab node's topic: confirm at the first lab visit
   raw_type: PoseStamped             # PoseStamped | TransformStamped | Odometry
   rigid_body: tello
+  vrpn_server: 192.168.1.100        # Vicon Tracker IP (used only when source: vrpn)
+  vrpn_port: 3883                   # Vicon Tracker VRPN port (default 3883)
   expected_rate: 100.0
   heading_offset: 0.0               # rad, drone heading minus rigid-body yaw
   thr_pos: 0.3                      # m, online jump filter

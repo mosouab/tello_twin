@@ -32,9 +32,9 @@ class MocapAdapter(Node):
         self.pub_pose = self.create_publisher(PoseStamped, "/tello/mocap/pose", 10)
         self.pub_odom = self.create_publisher(Odometry, "/tello/mocap/odom", 10)
         self.pub_diag = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
-        self.create_subscription(TYPES[m.raw_type], m.raw_topic, self._on_raw, qos_profile_sensor_data)
+        self.create_subscription(TYPES[m.effective_type], m.effective_topic, self._on_raw, qos_profile_sensor_data)
         self.create_timer(1.0, self._diag)
-        self.get_logger().info(f"mocap_adapter: {m.raw_type} on {m.raw_topic} (source {m.source})")
+        self.get_logger().info(f"mocap_adapter: {m.effective_type} on {m.effective_topic} (source {m.source})")
 
     def _on_raw(self, msg) -> None:
         header, p, q = read_pose(msg)

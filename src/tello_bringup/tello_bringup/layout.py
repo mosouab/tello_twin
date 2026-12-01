@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import re
 from pathlib import Path
 
@@ -39,12 +40,26 @@ def next_flight_id(sdir: Path, session: str, plan_name: str) -> str:
 
 def record_topics(topics_file: str, lab: LabConfig, backend: str) -> list[str]:
     data = yaml.safe_load(Path(topics_file).read_text())
-    topics = list(data["common"]) + [lab.mocap.raw_topic]
+    topics = list(data["common"]) + [lab.mocap.effective_topic]
     if backend in SIMULATED:
         topics += list(data["simulated"])
     return list(dict.fromkeys(topics))
 
 
-def check_plan(plan: Plan, lab: LabConfig) -> DryRunReport:
-    """The pre-flight dry run with the lab's boxes, bring-up limits and command delay."""
-    return dry_run(plan, lab.soft_box, lab.hard_box, exec_cfg=lab.executor)
+def parse_start_xy(text: str) -> tuple[float, float, float] | None:
+    """Parse flight.launch.py start_xy:='x,y' into (x, y, 0.0), or None when empty."""
+    s = text.strip()
+    if not s:
+        return None
+    parts = [p.strip() for p in s.split(",")]
+    if len(parts) != 2:
+        raise ValueError(f"start_xy must be 'x,y' (two numbers), got {text!r}")
+    x, y = float(parts[0]), float(parts[1])
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError(f"start_xy values must be finite, got {text!r}")
+    return (x, y, 0.0)
+
+
+def check_plan(plan: Plan, lab: LabConfig, start: tuple[float, float, float] | None = None) -> DryRunReport:
+    """The pre-flight dry run with the lab's boxes, bring-up limits, command delay and optional start (x, y, 0)."""
+    return dry_run(plan, lab.soft_box, lab.hard_box, exec_cfg=lab.executor, start=start)

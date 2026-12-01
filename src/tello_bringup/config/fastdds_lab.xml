@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS lab profile (spec section 2.2): restricts ROS 2 DDS traffic to the lab Ethernet interface
+  and loopback so DDS never leaks onto the Tello USB Wi-Fi dongle subnet (192.168.10.0/24).
+
+  Before lab flights, replace the Ethernet address below (or copy to a local profile and set
+  FASTRTPS_DEFAULT_PROFILES_FILE) with the laptop's Ethernet interface IPv4 address.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>lab_udp_transport</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList>
+        <address>127.0.0.1</address>
+        <!-- Replace with the laptop's lab Ethernet IPv4 address at bring-up step 2: -->
+        <address>192.168.1.10</address>
+      </interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+
+  <participant profile_name="tello_lab_participant" is_default_profile="true">
+    <rtps>
+      <useBuiltinTransports>false</useBuiltinTransports>
+      <userTransports>
+        <transport_id>lab_udp_transport</transport_id>
+      </userTransports>
+    </rtps>
+  </participant>
+</profiles>
