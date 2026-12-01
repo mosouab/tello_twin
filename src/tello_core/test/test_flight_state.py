@@ -90,14 +90,36 @@ def test_emergency_is_sticky_until_reset():
     assert sm.on_telemetry() and sm.state == FS.LANDED
 
 
-def test_link_lost_in_the_air_asks_for_landing():
+def test_link_lost_in_the_air_asks_for_landing_and_reconnects_to_landing():
     sm = FlightStateMachine()
     sm.on_telemetry()
     sm.request_takeoff([])
     sm.on_takeoff_done()
     assert sm.on_link_lost() is True and sm.state == FS.DISCONNECTED
+    assert sm.airborne_on_disconnect is True
+    # Reconnect after an airborne link loss must go to LANDING, never LANDED (spec 17.1)
+    assert sm.on_telemetry() is True and sm.state == FS.LANDING
+    assert sm.airborne_on_disconnect is False
+    assert sm.on_link_lost() is True and sm.state == FS.DISCONNECTED
+    assert sm.on_telemetry() is True and sm.state == FS.LANDING
+    assert sm.on_land_done() is True and sm.state == FS.LANDED
+    assert sm.on_link_lost() is False and sm.state == FS.DISCONNECTED
+    assert sm.on_telemetry() is True and sm.state == FS.LANDED
+
+
+def test_fresh_reconnect_while_airborne_goes_to_landing():
+    sm = FlightStateMachine()
+    assert sm.on_telemetry(airborne=True) is True and sm.state == FS.LANDING
+
+
+def test_takeoff_aborted_returns_to_landed_or_landing():
+    sm = FlightStateMachine()
     sm.on_telemetry()
-    assert sm.on_link_lost() is False
+    sm.request_takeoff([])
+    assert sm.on_takeoff_aborted(airborne=False) is True and sm.state == FS.LANDED
+    sm.request_takeoff([])
+    assert sm.on_takeoff_aborted(airborne=True) is True and sm.state == FS.LANDING
+    assert sm.on_takeoff_aborted(airborne=False) is False
 
 
 def test_values_match_tello_status_constants():

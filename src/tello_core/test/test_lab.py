@@ -85,3 +85,28 @@ def test_unreadable_or_bad_yaml(tmp_path):
     with pytest.raises(LabError) as e:
         load_lab(bad)
     assert "YAML syntax error" in e.value.problems[0]
+
+
+def test_send_rate_is_capped_at_50_hz():
+    assert parse_lab(variant(**{"limits.send_rate": 30.0})).send_rate == 30.0
+    assert "limits.send_rate" in problems_of(variant(**{"limits.send_rate": 60.0}))
+
+
+def test_vrpn_settings_and_effective_topic():
+    lab = parse_lab(variant(**{"mocap.source": "vrpn", "mocap.rigid_body": "tello1",
+                               "mocap.vrpn_server": "192.168.1.50", "mocap.vrpn_port": 3883}))
+    assert lab.mocap.vrpn_server == "192.168.1.50" and lab.mocap.vrpn_port == 3883
+    assert lab.mocap.effective_topic == "/vrpn_mocap/tello1/pose"
+    assert lab.mocap.effective_type == "PoseStamped"
+    lab_node = parse_lab(variant())
+    assert lab_node.mocap.effective_topic == "/vicon/tello/pose" and lab_node.mocap.effective_type == "PoseStamped"
+    assert "mocap.vrpn_port" in problems_of(variant(**{"mocap.vrpn_port": 0}))
+    assert "mocap.vrpn_server" in problems_of(variant(**{"mocap.vrpn_server": ""}))
+
+
+def test_lab_sha256_matches_file_bytes():
+    import hashlib
+    path = DATA / "lab_example.yaml"
+    lab = load_lab(path)
+    assert lab.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert lab.raw_data["lab"]["name"] == lab.name

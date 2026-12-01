@@ -5,8 +5,10 @@ with are exactly the ones the dry run checked. All problems are reported at once
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -18,6 +20,7 @@ from .flight_state import PreflightConfig
 from .safety import Box, SafetyConfig
 
 TAKEOFF_HEIGHT = FakeParams().takeoff_height      # 0.8 m: the Tello's automatic takeoff height
+MAX_SEND_RATE = 50.0                              # Hz, spec 5.1 / 11.2 (30 Hz fallback if Tello rejects 50 Hz)
 MOCAP_TYPES = ("PoseStamped", "TransformStamped", "Odometry")
 MOCAP_SOURCES = ("lab_node", "vrpn")
 SECTIONS = ("lab", "volume", "limits", "safety", "preflight", "mocap", "setup")
@@ -44,6 +47,17 @@ class MocapSettings:
     thr_yaw: float = 0.5
     z_floor: float = -0.2
     marker_layout: str = ""
+    vrpn_server: str = "localhost"
+    vrpn_port: int = 3883
+
+    @property
+    def effective_topic(self) -> str:
+        """Raw Vicon topic subscribed to and recorded: /vrpn_mocap/<rigid_body>/pose in vrpn mode (spec 6.1)."""
+        return f"/vrpn_mocap/{self.rigid_body}/pose" if self.source == "vrpn" else self.raw_topic
+
+    @property
+    def effective_type(self) -> str:
+        return "PoseStamped" if self.source == "vrpn" else self.raw_type
 
 
 @dataclass(frozen=True)
@@ -58,6 +72,8 @@ class LabConfig:
     send_rate: float
     setup: dict
     source_path: str = ""
+    sha256: str = ""
+    raw_data: dict = field(default_factory=dict)
 
     @property
     def control(self) -> ControlConfig:
@@ -95,7 +111,7 @@ def _inside(inner: Box, outer: Box) -> bool:
             and inner.ymax <= outer.ymax and outer.zmin <= inner.zmin and inner.zmax <= outer.zmax)
 
 
-def parse_lab(data, source_path: str = "") -> LabConfig:
+def parse_lab(data, source_path: str = "", sha256: str | None = None) -> LabConfig:
     if not isinstance(data, dict):
         raise LabError(["lab config must be a YAML mapping"])
     problems: list[str] = []
@@ -127,8 +143,8 @@ def parse_lab(data, source_path: str = "") -> LabConfig:
     for key, v in (("cmd_delay", cmd_delay), ("stop_time", stop_time), ("send_rate", send_rate)):
         if not _num(v):
             problems.append(f"limits.{key}: number required, got {v!r}")
-    if _num(send_rate) and send_rate <= 0:
-        problems.append(f"limits.send_rate: must be > 0, got {send_rate!r}")
+    if _num(send_rate) and not (0 < send_rate <= MAX_SEND_RATE):
+        problems.append(f"limits.send_rate: must be in (0, {MAX_SEND_RATE}], got {send_rate!r}")
 
     for sec, keys, name in ((saf, SAFETY_KEYS, "safety"), (pre, PREFLIGHT_KEYS, "preflight")):
         for k, v in sec.items():
@@ -157,6 +173,10 @@ def parse_lab(data, source_path: str = "") -> LabConfig:
     for k in ("heading_offset", "z_floor"):
         if not _num(m[k]):
             problems.append(f"mocap.{k}: number required, got {m[k]!r}")
+    if not (isinstance(m["vrpn_server"], str) and m["vrpn_server"].strip()):
+        problems.append(f"mocap.vrpn_server: non-empty host or IP required, got {m['vrpn_server']!r}")
+    if isinstance(m["vrpn_port"], bool) or not isinstance(m["vrpn_port"], int) or not (1 <= m["vrpn_port"] <= 65535):
+        problems.append(f"mocap.vrpn_port: integer in [1, 65535] required, got {m['vrpn_port']!r}")
 
     if problems:
         raise LabError(problems)
@@ -168,20 +188,24 @@ def parse_lab(data, source_path: str = "") -> LabConfig:
         control = ControlConfig(cmd_delay=float(cmd_delay), stick_max=tuple(float(v) for v in stick_max))
         executor = ExecutorConfig(control=control, stop_time=float(stop_time))
         mocap = MocapSettings(**{k: (float(v) if k in ("expected_rate", "heading_offset", "thr_pos", "thr_yaw",
-                                                         "z_floor") else str(v)) for k, v in m.items()})
+                                                         "z_floor") else int(v) if k == "vrpn_port" else str(v))
+                                 for k, v in m.items()})
     except ValueError as e:
         raise LabError([str(e)]) from e
+    digest = sha256 if sha256 is not None else hashlib.sha256(
+        yaml.safe_dump(data, sort_keys=True).encode()).hexdigest()
     return LabConfig(name=str(lab.get("name", "unnamed lab")), soft_box=soft, hard_box=hard, safety=safety,
                      preflight=preflight, executor=executor, mocap=mocap, send_rate=float(send_rate),
-                     setup=dict(setup), source_path=source_path)
+                     setup=dict(setup), source_path=source_path, sha256=digest, raw_data=copy.deepcopy(data))
 
 
 def load_lab(path) -> LabConfig:
     p = Path(path)
     try:
-        data = yaml.safe_load(p.read_text())
-    except OSError as e:
+        raw = p.read_bytes()
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
         raise LabError([f"cannot read {p}: {e}"]) from e
     except yaml.YAMLError as e:
         raise LabError([f"YAML syntax error: {e}"]) from e
-    return parse_lab(data, str(p))
+    return parse_lab(data, str(p), sha256=hashlib.sha256(raw).hexdigest())

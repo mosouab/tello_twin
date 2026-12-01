@@ -248,3 +248,70 @@ def test_config_validation():
         make(stick_max=(0.4, 0.4, 0.4, 1.5))
     with pytest.raises(ValueError):
         make(mocap_expected_rate=0.0)
+    with pytest.raises(ValueError):
+        make(takeoff_timeout=0.0)
+    with pytest.raises(ValueError):
+        make(land_retry_period=0.0)
+
+
+def test_no_keepalive_sent_when_disconnected_or_emergency():
+    core = make()
+    assert core.tick(0.0).send_sticks is False
+    core.on_telemetry(0.1, TelemetrySample(battery=80.0, height=0.0))
+    assert core.tick(0.12).send_sticks is True
+    core.emergency(0.14)
+    assert core.tick(0.16).send_sticks is False
+
+
+def test_airborne_link_loss_reconnects_into_landing_and_retries_land():
+    rig = flying_rig(land_retry_period=1.0)
+    rig.run(1.1, pose=(0.0, 0.0, 1.0), cmd=ZERO, telemetry=False)
+    assert rig.core.sm.state == FS.DISCONNECTED and rig.outs[-1].send_sticks is False
+    # Telemetry returns with NaN height (worst case): still enters LANDING and issues land
+    rig.outs.clear()
+    rig.run(0.2, pose=(0.0, 0.0, 1.0), telemetry=True)
+    assert rig.core.sm.state == FS.LANDING
+    assert "reconnect_land" in rig.events() and rig.actions().count("land") == 1
+    # If land is still not done after land_retry_period, land is resent
+    rig.outs.clear()
+    rig.run(1.1, pose=(0.0, 0.0, 0.8), telemetry=True)
+    assert rig.core.sm.state == FS.LANDING and "land" in rig.actions()
+    rig.core.on_backend_event(rig.t, "land_done")
+    assert rig.run(0.04, pose=(0.0, 0.0, 0.0)).status.state == FS.LANDED
+
+
+def test_fresh_start_while_airborne_enters_landing_and_lands():
+    core = make()
+    core.on_telemetry(0.1, TelemetrySample(battery=80.0, height=0.8))
+    out = core.tick(0.12)
+    assert out.status.state == FS.LANDING and "land" in out.actions and ("reconnect_land", "airborne telemetry") in out.events
+
+
+def test_taking_off_timeout_exits_to_landed_or_landing():
+    rig = ready_rig(takeoff_timeout=1.0)
+    assert rig.core.request_takeoff(rig.t)[0] and rig.core.sm.state == FS.TAKING_OFF
+    rig.run(1.1, pose=(0.0, 0.0, 0.0))
+    assert rig.core.sm.state == FS.LANDED and "takeoff_timeout" in rig.events()
+
+    rig2 = ready_rig(takeoff_timeout=1.0)
+    assert rig2.core.request_takeoff(rig2.t)[0]
+    rig2.run(1.1, pose=(0.0, 0.0, 0.6))
+    assert rig2.core.sm.state == FS.LANDING and "takeoff_timeout" in rig2.events() and "land" in rig2.actions()
+
+
+def test_backend_error_on_takeoff_rolls_back_taking_off():
+    rig = ready_rig()
+    assert rig.core.request_takeoff(rig.t)[0] and rig.core.sm.state == FS.TAKING_OFF
+    actions = rig.core.on_backend_error(rig.t, "takeoff", "socket failed")
+    assert actions == [] and rig.core.sm.state == FS.LANDED
+    assert any(k == "backend_error" for k, _ in rig.core.tick(rig.t + 0.02).events)
+
+
+def test_backend_connected_and_disconnected_events_are_routed():
+    core = make()
+    assert not core.connected
+    core.on_backend_event(0.1, "connected", "")
+    assert core.connected
+    core.on_backend_event(0.2, "disconnected", "udp closed")
+    assert not core.connected
+    assert ("backend_disconnected", "udp closed") in core.tick(0.22).events

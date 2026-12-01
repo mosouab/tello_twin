@@ -104,6 +104,8 @@ def main(argv=None) -> int:
                     metavar=("X", "Y", "Z", "YAW"), help="bring-up stick limits (lab values)")
     ap.add_argument("--cmd-delay", type=float, default=0.7, help="bring-up command delay in s (lab value)")
     ap.add_argument("--seed", type=int, default=None, help="flight-level seed, as flight.launch.py seed:=")
+    ap.add_argument("--start-xy", nargs=2, type=float, default=None, metavar=("X", "Y"),
+                    help="measured start (x, y) in the arena frame (default: soft-box centre)")
     a = ap.parse_args(argv)
     try:
         plan = load_plan(a.plan)
@@ -114,7 +116,8 @@ def main(argv=None) -> int:
         return 2
     try:
         cfg = ExecutorConfig(control=ControlConfig(stick_max=tuple(a.stick_max), cmd_delay=a.cmd_delay))
-        r = dry_run(plan, Box.from_list(a.soft_box), Box.from_list(a.hard_box), exec_cfg=cfg)
+        start = (a.start_xy[0], a.start_xy[1], 0.0) if a.start_xy is not None else None
+        r = dry_run(plan, Box.from_list(a.soft_box), Box.from_list(a.hard_box), exec_cfg=cfg, start=start)
     except ValueError as e:
         print(f"FAILED: {e}")
         return 1

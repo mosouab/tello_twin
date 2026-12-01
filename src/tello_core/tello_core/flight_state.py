@@ -78,15 +78,18 @@ def preflight_failures(cfg: PreflightConfig, inp: PreflightInputs) -> list[str]:
 class FlightStateMachine:
     def __init__(self) -> None:
         self.state = FS.DISCONNECTED
+        self.airborne_on_disconnect = False
 
     @property
     def accepts_commands(self) -> bool:
         return self.state == FS.FLYING
 
-    def on_telemetry(self) -> bool:
-        """First telemetry after (re)connection: DISCONNECTED -> LANDED."""
+    def on_telemetry(self, airborne: bool = False) -> bool:
+        """First telemetry after (re)connection: DISCONNECTED -> LANDING if airborne (or link was lost while
+        airborne), else DISCONNECTED -> LANDED (spec 17.1)."""
         if self.state == FS.DISCONNECTED:
-            self.state = FS.LANDED
+            self.state = FS.LANDING if (self.airborne_on_disconnect or airborne) else FS.LANDED
+            self.airborne_on_disconnect = False
             return True
         return False
 
@@ -101,6 +104,13 @@ class FlightStateMachine:
     def on_takeoff_done(self) -> bool:
         if self.state == FS.TAKING_OFF:
             self.state = FS.FLYING
+            return True
+        return False
+
+    def on_takeoff_aborted(self, airborne: bool = False) -> bool:
+        """Exit TAKING_OFF after a timeout or backend error: LANDING if airborne, else LANDED."""
+        if self.state == FS.TAKING_OFF:
+            self.state = FS.LANDING if airborne else FS.LANDED
             return True
         return False
 
@@ -120,12 +130,14 @@ class FlightStateMachine:
 
     def on_emergency(self) -> None:
         self.state = FS.EMERGENCY
+        self.airborne_on_disconnect = False
 
     def on_link_lost(self) -> bool:
         """Go to DISCONNECTED. Returns True when a land command should be sent first (drone in the air)."""
         if self.state == FS.EMERGENCY:
             return False
         in_air = self.state in (FS.TAKING_OFF, FS.FLYING, FS.LANDING)
+        self.airborne_on_disconnect = in_air
         self.state = FS.DISCONNECTED
         return in_air
 
@@ -133,5 +145,6 @@ class FlightStateMachine:
         """Leave EMERGENCY explicitly; the next telemetry brings the machine back to LANDED."""
         if self.state == FS.EMERGENCY:
             self.state = FS.DISCONNECTED
+            self.airborne_on_disconnect = False
             return True
         return False

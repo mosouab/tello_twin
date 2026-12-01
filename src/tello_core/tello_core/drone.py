@@ -31,11 +31,13 @@ class DroneConfig:
     land_z: float = 0.15            # fallback LANDING -> LANDED: Vicon height below land_z ...
     land_settle: float = 1.0        # ... continuously for land_settle s (the backend's land_done is preferred)
     rate_window: float = 1.0        # s, window for the Vicon rate
+    takeoff_timeout: float = 20.0   # s, max time in TAKING_OFF before aborting (spec 5.4 / 17.3)
+    land_retry_period: float = 2.0  # s, resend land during reconnect/failsafe landing until down
 
     def __post_init__(self) -> None:
         if len(self.stick_max) != 4 or not all(0 < v <= 1 for v in self.stick_max):
             raise ValueError(f"DroneConfig.stick_max must be 4 values in (0, 1], got {self.stick_max!r}")
-        for name in ("mocap_expected_rate", "rate_window", "land_settle"):
+        for name in ("mocap_expected_rate", "rate_window", "land_settle", "takeoff_timeout", "land_retry_period"):
             v = getattr(self, name)
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"DroneConfig.{name} must be finite and > 0, got {v!r}")
@@ -67,6 +69,7 @@ class TickOutput:
     events: list[tuple[str, str]]   # (type, detail), newly raised
     status: Status
     status_changed: bool
+    send_sticks: bool = True        # False in DISCONNECTED/EMERGENCY so Tello's 15 s auto-land works
 
 
 class DroneCore:
@@ -85,8 +88,12 @@ class DroneCore:
         self._pose = None               # (p, yaw, v) of the last VALID pose
         self._pose_times: collections.deque = collections.deque()
         self._t_tel: float | None = None
+        self._tel_height: float = math.nan
+        self._t_takeoff: float | None = None
         self._t_flying: float | None = None
         self._t_low: float | None = None
+        self._retry_land = False
+        self._t_land_cmd: float | None = None
         self._last_key = None
 
     # ---------------------------------------------------------------- inputs (t = arrival time)
@@ -109,20 +116,63 @@ class DroneCore:
         self._pose_times.append(t)
         return True
 
+    def _is_airborne(self, t: float) -> bool:
+        """Best-effort height check from fresh Vicon or fresh telemetry; used when aborting TAKING_OFF."""
+        pose_air = (self._pose is not None and self._age(t, self._t_pose) <= self.cfg.safety.mocap_timeout_hover
+                    and self._pose[0][2] >= self.cfg.land_z)
+        tel_air = (math.isfinite(self._tel_height) and self._age(t, self._t_tel) <= self.cfg.safety.telemetry_timeout
+                   and self._tel_height >= self.cfg.land_z)
+        return pose_air or tel_air
+
     def on_telemetry(self, t: float, sample: TelemetrySample) -> None:
         self._t_tel = t
         if math.isfinite(sample.battery):
             self.battery = sample.battery
-        self.sm.on_telemetry()
+        if math.isfinite(sample.height):
+            self._tel_height = sample.height
+        if self.sm.state == FS.DISCONNECTED:
+            was_airborne = self.sm.airborne_on_disconnect
+            tel_air = math.isfinite(sample.height) and sample.height >= self.cfg.land_z
+            pose_air = (self._pose is not None and self._age(t, self._t_pose) <= self.cfg.safety.mocap_timeout_hover
+                        and self._pose[0][2] >= self.cfg.land_z)
+            self.sm.on_telemetry(airborne=was_airborne or tel_air or pose_air)
+            if self.sm.state == FS.LANDING:
+                reason = "link lost while airborne" if was_airborne else "airborne telemetry"
+                self._event("reconnect_land", reason)
+                self._retry_land = True
+                self._t_land_cmd = None
+        else:
+            self.sm.on_telemetry()
 
     def on_backend_event(self, t: float, kind: str, detail: str = "") -> None:
-        if kind == "takeoff_done":
+        if kind == "connected":
+            self.on_connected(t)
+        elif kind == "disconnected":
+            self.on_disconnected(t, detail)
+        elif kind == "takeoff_done":
             if self.sm.on_takeoff_done():
                 self._t_flying = t
+                self._t_takeoff = None
         elif kind == "land_done":
-            self.sm.on_land_done()
-        elif kind != "connected":
+            if self.sm.on_land_done():
+                self._retry_land = False
+                self._t_land_cmd = None
+        else:
             self._event(f"backend_{kind}", detail)
+
+    def on_backend_error(self, t: float, action: str, detail: str) -> list[str]:
+        """Handle a BackendError from a backend call. Returns any fallback actions to issue immediately."""
+        self._event("backend_error", f"{action}: {detail}")
+        actions: list[str] = []
+        if action == "takeoff" and self.sm.state == FS.TAKING_OFF:
+            airborne = self._is_airborne(t)
+            self.sm.on_takeoff_aborted(airborne=airborne)
+            self._t_takeoff = None
+            if self.sm.state == FS.LANDING:
+                actions.append("land")
+                self._retry_land = True
+                self._t_land_cmd = t
+        return actions
 
     def set_recording(self, flag: bool) -> None:
         self.recording = bool(flag)
@@ -137,15 +187,23 @@ class DroneCore:
         if self.hold:
             failures.insert(0, "hold active")
         ok, msg = self.sm.request_takeoff(failures)
-        if not ok:
+        if ok:
+            self._t_takeoff = t
+        else:
             self._event("takeoff_refused", msg)
         return ok, msg
 
     def request_land(self, t: float) -> tuple[bool, str]:
-        return self.sm.request_land()
+        ok, msg = self.sm.request_land()
+        if ok:
+            self._t_takeoff = None
+        return ok, msg
 
     def emergency(self, t: float) -> None:
         self.sm.on_emergency()
+        self._t_takeoff = None
+        self._retry_land = False
+        self._t_land_cmd = None
         self._event("emergency", "")
 
     def reset(self, t: float) -> bool:
@@ -181,7 +239,22 @@ class DroneCore:
         if self.sm.state not in (FS.DISCONNECTED, FS.EMERGENCY) and tel_age > safety.telemetry_timeout:
             if self.sm.on_link_lost():
                 actions.append("land")
+            self._t_takeoff = None
+            self._retry_land = False
+            self._t_land_cmd = None
             self._event("link_lost", f"no telemetry for {tel_age:.2f} s")
+
+        if (self.sm.state == FS.TAKING_OFF and self._t_takeoff is not None
+                and t - self._t_takeoff >= self.cfg.takeoff_timeout):
+            airborne = self._is_airborne(t)
+            self.sm.on_takeoff_aborted(airborne=airborne)
+            self._t_takeoff = None
+            self._event("takeoff_timeout", f"no takeoff_done after {self.cfg.takeoff_timeout:.1f} s")
+            if self.sm.state == FS.LANDING:
+                actions.append("land")
+                self._retry_land = True
+                self._t_land_cmd = t
+
         low = (self.sm.state == FS.LANDING and self._pose is not None and mocap_age <= safety.mocap_timeout_hover
                and self._pose[0][2] < self.cfg.land_z)
         if not low:
@@ -191,6 +264,17 @@ class DroneCore:
         elif t - self._t_low >= self.cfg.land_settle:
             self.sm.on_land_done()
             self._t_low = None
+            self._retry_land = False
+            self._t_land_cmd = None
+
+        if self.sm.state == FS.LANDING and self._retry_land:
+            if self._t_land_cmd is None or t - self._t_land_cmd >= self.cfg.land_retry_period:
+                if "land" not in actions:
+                    actions.append("land")
+                self._t_land_cmd = t
+        elif self.sm.state != FS.LANDING:
+            self._retry_land = False
+            self._t_land_cmd = None
 
         sticks, source = ZERO, "none"
         if self.sm.state == FS.FLYING:
@@ -207,6 +291,8 @@ class DroneCore:
                 ok, _ = self.sm.request_land()
                 if ok:
                     actions.append("land")
+                    self._retry_land = True
+                    self._t_land_cmd = t
                 source = "safety"
             elif d.action == Action.HOVER:
                 source = "safety"
@@ -218,6 +304,7 @@ class DroneCore:
             self._latch.update([])
 
         rc = to_rc(clamp_sticks(sticks, self.cfg.stick_max))
+        send_sticks = self.sm.state not in (FS.DISCONNECTED, FS.EMERGENCY)
         status = Status(state=self.sm.state, link_ok=tel_age <= safety.telemetry_timeout, hold=self.hold,
                         battery=self.battery, cmd_source=source, mocap_age=mocap_age,
                         mocap_rate=self.mocap_rate(t), recording=self.recording)
@@ -225,4 +312,4 @@ class DroneCore:
         self._last_key = status.key()
         events, self._events = self._events, []
         return TickOutput(rc=rc, sent=from_rc(rc), actions=actions, events=events, status=status,
-                          status_changed=changed)
+                          status_changed=changed, send_sticks=send_sticks)

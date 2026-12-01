@@ -85,3 +85,14 @@ def test_goto_outside_hard_box_but_inside_wide_soft_box_fails():
 def test_cli_accepts_a_flight_seed(capsys):
     assert main([str(DATA / "sysid_basic.yaml"), *BOX_ARGS, "--seed", "7"]) == 0
     assert "OK" in capsys.readouterr().out
+
+
+def test_cli_start_xy_option(tmp_path, capsys):
+    p = tmp_path / "step.yaml"
+    p.write_text("name: step\nlimits: {stick_max: [0.3, 0.3, 0.3, 0.3]}\nsegments:\n"
+                 "  - {type: takeoff}\n"
+                 "  - {type: excite, axes: [x], signal: step, amplitude: 0.3, duration: 2.0}\n"
+                 "  - {type: land}\n")
+    assert main([str(p), *BOX_ARGS, "--start-xy", "0.0", "0.0"]) == 0
+    assert main([str(p), *BOX_ARGS, "--start-xy", "2.2", "0.0"]) == 1
+    assert "FAILED" in capsys.readouterr().out
