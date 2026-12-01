@@ -66,8 +66,10 @@ class TestVrpnSession(unittest.TestCase):
         try:
             assert p.wait_for(lambda: any("vrpn_mocap_client_node" in n for n in p.node.get_node_names()), 10.0), \
                 p.node.get_node_names()
-            assert p.wait_for(lambda: pub.get_subscription_count() >= 1, 10.0)
-            for k in range(20):
+            assert p.wait_for(lambda: pub.get_subscription_count() >= 2, 10.0)
+            k = 0
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and p.count("/tello/mocap/odom") < 5:
                 m = PoseStamped()
                 m.header.stamp = p.node.get_clock().now().to_msg()
                 m.header.frame_id = "arena"
@@ -75,8 +77,9 @@ class TestVrpnSession(unittest.TestCase):
                 m.pose.position.z = 1.0
                 m.pose.orientation.w = 1.0
                 pub.publish(m)
+                k += 1
                 time.sleep(0.02)
-            assert p.wait_for(lambda: p.count("/tello/mocap/odom") >= 5, 5.0)
+            assert p.count("/tello/mocap/odom") >= 5
             assert p.last("/tello/mocap/pose").pose.position.z == pytest.approx(1.0)
         finally:
             p.close()
