@@ -253,4 +253,4 @@ flowchart LR
 | **`/tello/mocap/odom`** | **Arena frame** (all backends) | Pose + twist in `arena` frame |
 | **`/sim/truth/odom`** | `fake`: arena frame; `sim`: **body frame (`tello`)** | Bridged directly from Gazebo `OdometryPublisher` (Spec §18.1) |
 
-For the complete processed dataset schema, see [dataset-structure.md](dataset-structure.md). For the binding design specification and amendments, see [2026-11-21-tello-dataset-stack-design.md](design/2026-11-21-tello-dataset-stack-design.md).
+For the complete processed dataset schema, see [dataset-structure.md](dataset-structure.md).
