@@ -22,8 +22,9 @@ from .messages import TYPES, read_pose
 
 
 class MocapAdapter(Node):
-    def __init__(self) -> None:
-        super().__init__("mocap_adapter")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("mocap_adapter", **kwargs)
+        self._use_sim_time = bool(self.get_parameter("use_sim_time").value)
         self.lab = load_lab(self.declare_parameter("lab_file", "").value)
         m = self.lab.mocap
         self.mono = monotonic_clock(self)
@@ -37,8 +38,11 @@ class MocapAdapter(Node):
         self.get_logger().info(f"mocap_adapter: {m.effective_type} on {m.effective_topic} (source {m.source})")
 
     def _on_raw(self, msg) -> None:
+        arrival = self.mono()
+        if self._use_sim_time and arrival <= 0.0:
+            return
         header, p, q = read_pose(msg)
-        out = self.tracker.update(stamp_to_seconds(header.stamp), p, q, arrival=self.mono())
+        out = self.tracker.update(stamp_to_seconds(header.stamp), p, q, arrival=arrival)
         if out is None:
             return
         pose = PoseStamped()

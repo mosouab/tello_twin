@@ -26,8 +26,8 @@ from .messages import TYPES, read_pose
 
 
 class ClockCheckNode(Node):
-    def __init__(self) -> None:
-        super().__init__("clock_check")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("clock_check", **kwargs)
         p = self.declare_parameter
         self.lab = load_lab(p("lab_file", "").value)
         self.output_dir = p("output_dir", "").value

@@ -11,6 +11,7 @@ Parameters (override MocapSimParams): rate, clock_offset, clock_drift_ppm, drop_
 from __future__ import annotations
 
 import collections
+import math
 
 import yaml
 from nav_msgs.msg import Odometry
@@ -29,8 +30,9 @@ from .messages import TYPES, build_pose
 
 
 class MocapSim(Node):
-    def __init__(self) -> None:
-        super().__init__("mocap_sim")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("mocap_sim", **kwargs)
+        self._use_sim_time = bool(self.get_parameter("use_sim_time").value)
         p = self.declare_parameter
         self.lab = load_lab(p("lab_file", "").value)
         d = MocapSimParams()
@@ -60,8 +62,11 @@ class MocapSim(Node):
         return res
 
     def _on_truth(self, m: Odometry) -> None:
+        t = stamp_to_seconds(m.header.stamp)
+        if not math.isfinite(t) or t <= 0.0:
+            return
         pp, q = m.pose.pose.position, m.pose.pose.orientation
-        s = self.sim.process(stamp_to_seconds(m.header.stamp), (pp.x, pp.y, pp.z), yaw_of_quat((q.x, q.y, q.z, q.w)))
+        s = self.sim.process(t, (pp.x, pp.y, pp.z), yaw_of_quat((q.x, q.y, q.z, q.w)), q=(q.x, q.y, q.z, q.w))
         if self.cfg["t0"] is None and self.sim.t0 is not None:
             self.cfg["t0"] = self.sim.t0
             self._publish_config()
@@ -70,6 +75,8 @@ class MocapSim(Node):
 
     def _release(self) -> None:
         now = self.get_clock().now().nanoseconds * 1e-9
+        if self._use_sim_time and now <= 0.0:
+            return
         m = self.lab.mocap
         while self.queue and self.queue[0].release <= now:
             s = self.queue.popleft()

@@ -12,6 +12,7 @@ import termios
 import tty
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_srvs.srv import SetBool, Trigger
@@ -41,8 +42,8 @@ def read_keys(fd: int, timeout: float) -> str:
 
 
 class SafetyConsole(Node):
-    def __init__(self) -> None:
-        super().__init__("safety_console")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("safety_console", **kwargs)
         self.status = None
         self.segment = ""
         self.events: list[str] = []
@@ -53,9 +54,10 @@ class SafetyConsole(Node):
         self.cli_hold = self.create_client(SetBool, "/tello/hold")
         self.cli_abort = self.create_client(Trigger, "/flight_runner/abort")
         self.tty = sys.stdin.isatty()
-        self.create_timer(0.2, self._draw)
+        self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.2, self._draw, clock=self._steady_clock)
         if self.tty:
-            self.create_timer(0.05, self._poll_keys)
+            self.create_timer(0.05, self._poll_keys, clock=self._steady_clock)
         print(HELP, flush=True)
 
     def _on_status(self, m) -> None:

@@ -206,3 +206,50 @@ def test_noisy_poses_are_never_taken_for_a_frozen_source(z):
         s = sim.process(k * 0.01, (0.0, 0.0, z), 0.0)
         tr.update(s.stamp, s.p, s.q, arrival=s.release)
     assert tr.rejected == 0 and tr.accepted == 3000
+
+
+def _euler_to_quat(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return (sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy)
+
+
+def _quat_to_roll_pitch(q) -> tuple[float, float]:
+    x, y, z, w = q
+    roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
+    return roll, pitch
+
+
+def test_simulator_preserves_3d_roll_and_pitch_when_q_given():
+    roll_in, pitch_in, yaw_in = 0.12, -0.08, 0.5
+    q_in = _euler_to_quat(roll_in, pitch_in, yaw_in)
+
+    # Zero yaw noise: orientation preserved exactly
+    sim0 = MocapSimulator(MocapSimParams(drop_prob=0.0, noise_pos=0.0, noise_yaw=0.0, seed=1))
+    s0 = sim0.process(1.0, (0.0, 0.0, 1.0), yaw_in, q=q_in)
+    r0, p0 = _quat_to_roll_pitch(s0.q)
+    assert r0 == pytest.approx(roll_in, abs=1e-12)
+    assert p0 == pytest.approx(pitch_in, abs=1e-12)
+    assert yaw_of_quat(s0.q) == pytest.approx(yaw_in, abs=1e-12)
+
+    # Non-zero yaw noise: roll and pitch stay exact while yaw shifts
+    sim_n = MocapSimulator(MocapSimParams(drop_prob=0.0, noise_pos=0.0, noise_yaw=0.05, seed=2))
+    samples = [sim_n.process(1.0 + k * 0.01, (0.0, 0.0, 1.0), yaw_in, q=q_in) for k in range(200)]
+    yaws = []
+    for s in samples:
+        r, p = _quat_to_roll_pitch(s.q)
+        assert r == pytest.approx(roll_in, abs=1e-12)
+        assert p == pytest.approx(pitch_in, abs=1e-12)
+        yaws.append(yaw_of_quat(s.q))
+    assert np.std(yaws) == pytest.approx(0.05, rel=0.2)
+
+    # Backward compatibility: q=None still returns pure-yaw quat_of_yaw
+    sim_pure = MocapSimulator(MocapSimParams(drop_prob=0.0, noise_pos=0.0, noise_yaw=0.0, seed=3))
+    sp = sim_pure.process(1.0, (0.0, 0.0, 1.0), yaw_in)
+    assert sp.q == pytest.approx(quat_of_yaw(yaw_in), abs=1e-12)
+    assert sp.q[0] == 0.0 and sp.q[1] == 0.0

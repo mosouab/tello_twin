@@ -194,7 +194,7 @@ class MocapSimulator:
         stamp = t + clock_offset + clock_drift_ppm * 1e-6 * (t - t0). None before the first sample."""
         return self._t0
 
-    def process(self, t: float, p, yaw: float) -> SimSample | None:
+    def process(self, t: float, p, yaw: float, q=None) -> SimSample | None:
         prm = self.prm
         period = 1.0 / prm.rate
         # schedule-based decimation: jittery input at the target rate passes, faster input is thinned out
@@ -217,6 +217,10 @@ class MocapSimulator:
             t + prm.clock_offset + prm.clock_drift_ppm * 1e-6 * (t - self._t0))
         n = self.rng.normal(0.0, prm.noise_pos, 3)
         p_noisy = (p[0] + n[0], p[1] + n[1], p[2] + n[2])
-        yaw_noisy = yaw + float(self.rng.normal(0.0, prm.noise_yaw))
+        yaw_noise = float(self.rng.normal(0.0, prm.noise_yaw))
+        if q is None:
+            q_out = quat_of_yaw(yaw + yaw_noise)
+        else:
+            q_out = rotate_yaw((float(q[0]), float(q[1]), float(q[2]), float(q[3])), yaw_noise)
         release = t + max(0.0, prm.delay + float(self.rng.uniform(-prm.delay_jitter, prm.delay_jitter)))
-        return SimSample(release, stamp, p_noisy, quat_of_yaw(yaw_noisy))
+        return SimSample(release, stamp, p_noisy, q_out)

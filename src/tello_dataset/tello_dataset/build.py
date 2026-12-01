@@ -26,7 +26,7 @@ from .telemetry import telemetry_columns, telemetry_delay
 from .vicon import ViconSettings, apply_heading_offset, estimate_heading_offset, vicon_track
 
 AIRBORNE = (int(FS.TAKING_OFF), int(FS.FLYING), int(FS.LANDING))
-FIT_SEGMENTS = ("sync", "excite")              # open-loop segments used for the command-to-motion fit
+FIT_SEGMENTS = ("sync", "excite", "hover")     # open-loop segments (hover captures the delayed tail/decay of excite)
 AXES = ("x", "y", "z", "yaw")
 
 # Output columns in order (spec 9.3), with their Parquet types.

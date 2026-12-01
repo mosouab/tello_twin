@@ -46,6 +46,7 @@ class TestUnusableStamps(unittest.TestCase):
         status = lambda: p.last("/tello/status")   # noqa: E731
         assert p.wait_for(lambda: status() is not None and status().state == TelloStatus.LANDED
                           and status().mocap_rate >= 90.0 and status().mocap_age < 0.05, 15.0)
+        assert p.wait_for(lambda: len(p.all("/tello/mocap/odom")) > 50, 5.0)
         odom = p.all("/tello/mocap/odom")
         assert len(odom) > 50 and all(m.header.stamp.sec == 0 and m.header.stamp.nanosec == 0 for m in odom)
         assert p.wait_for(lambda: p.last("/diagnostics") is not None, 3.0)

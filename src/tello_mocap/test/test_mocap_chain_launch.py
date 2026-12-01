@@ -47,6 +47,7 @@ class TestMocapChain(unittest.TestCase):
         p = self.p
         assert p.wait_for(lambda: self.status() is not None and self.status().state == TelloStatus.LANDED
                           and self.status().mocap_rate >= 90.0, 15.0)
+        assert p.wait_for(lambda: p.count("/vicon/tello/pose") > 0 and p.count("/tello/mocap/odom") > 50, 5.0)
         # the emulated Vicon computer's clock is 0.35 s ahead: stamps are offset, safety ages are not
         recv, msg = p.stamped("/vicon/tello/pose")[-1]
         offset = stamp_to_seconds(msg.header.stamp) - time.time()

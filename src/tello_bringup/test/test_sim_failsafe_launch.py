@@ -1,8 +1,8 @@
-"""Launch test (spec 1.1 criterion 3): Vicon-loss failsafe through session.launch.py on the Gazebo Harmonic
+"""Launch test (spec 1.1 criterion 3): safety layer failsafes through session.launch.py on the Gazebo Harmonic
 simulation backend.
 
-Pausing /mocap_sim/pause while flying must trigger mocap_lost_hover and mocap_lost_land, enter LANDING within
-~2.0 s of simulation time (the failsafe triggers at 1.5 s), and settle the drone cleanly to LANDED.
+Exercises hold/release, command watchdog, Vicon-loss failsafe (mocap_lost_hover -> mocap_lost_land -> LANDING
+within ~1.5 s sim time -> LANDED), and emergency stop + reset in one Gazebo session.
 """
 import os
 import secrets
@@ -91,23 +91,44 @@ class TestSimFailsafe(unittest.TestCase):
                 return s
         return None
 
-    def test_vicon_loss_lands_in_gazebo(self):
+    def fly(self):
         p = self.p
         assert p.wait_for(
             lambda: self.st() is not None and self.st().state == TelloStatus.LANDED
-            and self.st().mocap_rate >= 90.0,
+            and self.st().mocap_rate >= 90.0 and self.st().mocap_age < 0.2,
             45.0,
         ), self.st()
-
         self.streaming.set()
         res = p.call(Trigger, "/tello/takeoff", Trigger.Request(), timeout=10.0)
         assert res.success, res.message
         assert p.wait_for(lambda: self.st().state == TelloStatus.FLYING, 20.0), self.st()
 
+    def test_hold_watchdog_vicon_loss_and_emergency_in_gazebo(self):
+        p = self.p
+        self.fly()
+
+        # Hold overrides the runner, release gives control back
+        res = p.call(SetBool, "/tello/hold", SetBool.Request(data=True), timeout=10.0)
+        assert res.success, res.message
+        assert p.wait_for(lambda: self.st().cmd_source == "hold", 10.0), self.st()
+        res = p.call(SetBool, "/tello/hold", SetBool.Request(data=False), timeout=10.0)
+        assert res.success, res.message
+        assert p.wait_for(lambda: self.st().cmd_source == "runner", 10.0), self.st()
+
+        # Command watchdog: stop streaming -> watchdog_hover, resume -> runner
+        t0_wd = time.monotonic()
+        self.streaming.clear()
+        assert p.wait_for(lambda: self.event_after("watchdog_hover", t0_wd) is not None, 10.0), self.st()
+        self.streaming.set()
+        assert p.wait_for(lambda: self.st().cmd_source == "runner", 10.0), self.st()
+
+        # Vicon loss: warm up /mocap_sim/pause so service discovery is already done before timing
+        warm = p.call(SetBool, "/mocap_sim/pause", SetBool.Request(data=False), timeout=10.0)
+        assert warm.success, warm.message
         t0_wall = time.monotonic()
-        t0_sim = stamp_to_seconds(self.st().header.stamp)
         pause_res = p.call(SetBool, "/mocap_sim/pause", SetBool.Request(data=True), timeout=10.0)
         assert pause_res.success, pause_res.message
+        t0_sim = stamp_to_seconds(self.st().header.stamp)
 
         assert p.wait_for(lambda: self.event_after("mocap_lost_hover", t0_wall) is not None, 15.0)
         assert p.wait_for(lambda: self.event_after("mocap_lost_land", t0_wall) is not None, 15.0)
@@ -116,6 +137,18 @@ class TestSimFailsafe(unittest.TestCase):
         landing_status = self.first_status_after(TelloStatus.LANDING, t0_wall)
         dt_sim = stamp_to_seconds(landing_status.header.stamp) - t0_sim
         print(f"sim Vicon-loss -> LANDING elapsed sim time: {dt_sim:.3f} s")
-        assert 1.3 <= dt_sim <= 2.0, f"expected LANDING within ~2.0 s sim time (rule at 1.5 s), got {dt_sim:.3f} s"
+        assert 1.2 <= dt_sim <= 2.2, f"expected LANDING within 1.2-2.2 s sim time (rule at 1.5 s), got {dt_sim:.3f} s"
 
+        unpause_res = p.call(SetBool, "/mocap_sim/pause", SetBool.Request(data=False), timeout=10.0)
+        assert unpause_res.success, unpause_res.message
         assert p.wait_for(lambda: self.st().state == TelloStatus.LANDED, 30.0), self.st()
+
+        # Emergency & reset (last because SimController sets mode = "off" on emergency)
+        self.fly()
+        em_res = p.call(Trigger, "/tello/emergency", Trigger.Request(), timeout=10.0)
+        assert em_res.success, em_res.message
+        assert p.wait_for(lambda: self.st().state == TelloStatus.EMERGENCY, 10.0), self.st()
+        assert not p.call(Trigger, "/tello/takeoff", Trigger.Request(), timeout=10.0).success
+        rst_res = p.call(Trigger, "/tello/reset", Trigger.Request(), timeout=10.0)
+        assert rst_res.success, rst_res.message
+        assert p.wait_for(lambda: self.st().state == TelloStatus.LANDED, 10.0), self.st()

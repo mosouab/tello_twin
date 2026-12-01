@@ -3,7 +3,7 @@
 <package format="3">
   <name>tello_driver</name>
   <version>0.1.0</version>
-  <description>tello_node and its drone backends (fake now; sdk and sim later).</description>
+  <description>tello_node and its drone backends (fake, sdk and sim).</description>
   <maintainer email="mo@tello-twin.local">mo</maintainer>
   <license>MIT</license>
   <exec_depend>rclpy</exec_depend>

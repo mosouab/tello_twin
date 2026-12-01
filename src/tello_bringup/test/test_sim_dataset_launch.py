@@ -2,6 +2,7 @@
 the dataset builder turns it into Parquet and recovers what the simulation injected: the Vicon clock offset
 (within 2 ms) and the telemetry delay (within 30 ms).
 """
+import math
 import os
 import secrets
 import tempfile
@@ -96,4 +97,16 @@ class TestSimDataset(unittest.TestCase):
         assert table.column_names == [name for name, _ in COLUMNS] and table.num_rows == q["rows"]
         valid = sum(table.column("mocap_valid").to_pylist())
         assert valid > 0.90 * table.num_rows, (valid, table.num_rows)
-        assert (FLIGHT.parent / "clock_check.yaml").exists()
+
+        roll = table.column("roll").to_pylist()
+        pitch = table.column("pitch").to_pylist()
+        assert max(abs(x) for x in pitch if math.isfinite(x)) > 0.01
+        assert max(abs(x) for x in roll if math.isfinite(x)) > 0.01
+
+        cc_path = FLIGHT.parent / "clock_check.yaml"
+        assert cc_path.exists()
+        cc = yaml.safe_load(cc_path.read_text())
+        report = cc.get("report")
+        assert isinstance(report, dict), cc
+        assert report["stamps_usable"] is True, report
+        assert report["jitter_ms"] < 5.0, report
