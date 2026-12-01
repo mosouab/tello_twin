@@ -13,7 +13,7 @@ SDK2 = ("mid:-1;x:0;y:0;z:0;mpry:0,0,0;pitch:0;roll:0;yaw:0;vgx:0;vgy:0;vgz:0;te
 
 def test_parse_standard_tello():
     t = parse_state(STD)
-    assert t.pitch == pytest.approx(math.radians(1))
+    assert t.pitch == pytest.approx(-math.radians(1))     # SDK nose-up -> ROS nose-down (REP 103)
     assert t.roll == pytest.approx(math.radians(-2))
     assert t.yaw == pytest.approx(-math.pi / 2)        # SDK clockwise -> ROS counter-clockwise
     assert (t.vel_x, t.vel_y, t.vel_z) == pytest.approx((0.5, 0.3, -0.2))
@@ -41,10 +41,14 @@ def test_garbage_is_tolerated():
 
 
 def test_format_then_parse_rounds_like_the_sdk():
-    src = TelemetrySample(roll=0.0, pitch=0.0, yaw=0.3, vel_x=0.47, vel_y=-0.12, vel_z=0.0,
-                          acc_x=0.0, acc_y=0.0, acc_z=G, height=0.834, tof=0.934, baro=10.0,
+    src = TelemetrySample(roll=math.radians(-3.2), pitch=math.radians(4.7), yaw=0.3, vel_x=0.47, vel_y=-0.12,
+                          vel_z=0.0, acc_x=0.0, acc_y=0.0, acc_z=G, height=0.834, tof=0.934, baro=10.0,
                           battery=80.4, temp_low=60, temp_high=62, motor_time=3.2)
-    t = parse_state(format_state(src))
+    raw = format_state(src)
+    assert "pitch:-5;" in raw and "roll:-3;" in raw
+    t = parse_state(raw)
+    assert t.pitch == pytest.approx(math.radians(5))
+    assert t.roll == pytest.approx(math.radians(-3))
     assert t.height == pytest.approx(0.83)          # cm resolution
     assert t.tof == pytest.approx(0.93)
     assert t.vel_x == pytest.approx(0.5)            # dm/s resolution

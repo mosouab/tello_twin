@@ -1,8 +1,9 @@
-"""Tello SDK state strings <-> TelemetrySample (SI units, ROS directions).
+"""Tello SDK state strings <-> TelemetrySample (SI units, ROS REP 103 directions).
 
-The axis and sign mapping of vgx/vgy/vgz, agx/agy/agz, pitch and roll is PROVISIONAL: it follows the
-legacy code and must be confirmed by the hand-carry test (spec section 11.2, step 2). Yaw is converted
-from the SDK's clockwise degrees to counter-clockwise radians. `baro` is kept unconverted.
+The Tello SDK state frame is FRD (Front-Right-Down): converting to REP 103 FLU (Front-Left-Up) keeps x
+(roll, vgx, agx) and negates y (pitch, vgy, agy) and z (yaw, vgz, agz).
+Confirmed on a real Tello EDU (SDK 2.0): roll, pitch, vgx/vgy/vgz, agz. Still to confirm by hand-tilt
+test (spec section 11.2, step 2): yaw, agx, agy. `baro` is kept unconverted.
 """
 from __future__ import annotations
 
@@ -56,7 +57,7 @@ def parse_state(s: str) -> TelemetrySample:
 
     return TelemetrySample(
         roll=math.radians(g("roll")),
-        pitch=math.radians(g("pitch")),
+        pitch=-math.radians(g("pitch")),
         yaw=-math.radians(g("yaw")),
         vel_x=g("vgx") / 10.0,
         vel_y=-g("vgy") / 10.0,
@@ -87,7 +88,7 @@ def format_state(t: TelemetrySample) -> str:
     """Encode like a standard Tello (SDK 1.3): integer degrees, dm/s and cm; inverse of parse_state."""
     yaw = math.atan2(math.sin(t.yaw), math.cos(t.yaw)) if math.isfinite(t.yaw) else NAN
     items = [
-        ("pitch", _i(math.degrees(t.pitch))), ("roll", _i(math.degrees(t.roll))),
+        ("pitch", _i(-math.degrees(t.pitch))), ("roll", _i(math.degrees(t.roll))),
         ("yaw", _i(-math.degrees(yaw))),
         ("vgx", _i(10 * t.vel_x)), ("vgy", _i(-10 * t.vel_y)), ("vgz", _i(-10 * t.vel_z)),
         ("templ", _i(t.temp_low)), ("temph", _i(t.temp_high)),
